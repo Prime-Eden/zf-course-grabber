@@ -1,0 +1,521 @@
+from flask import Flask, render_template, request, jsonify, session as fs
+from auth import JW_Session, ScheduleError, QueryError
+from courses import CourseManager
+import os, secrets, threading
+import re
+from datetime import datetime
+
+def parse_ics(path):
+    with open(path, encoding='utf-8') as f:
+        text = f.read()
+    events = re.findall(r'BEGIN:VEVENT(.*?)END:VEVENT', text, re.S)
+    out = []
+    weekdays = ['一', '二', '三', '四', '五', '六', '日']
+    for e in events:
+        sm = re.search(r'SUMMARY:([^\r\n]+)', e)
+        dt = re.search(r'DTSTART;TZID=Asia/Shanghai:(\d{8})T(\d{6})', e)
+        un = re.search(r'UNTIL=(\d{8})T\d{6}Z', e)
+        if not sm or not dt:
+            continue
+        start = datetime.strptime(dt.group(1) + dt.group(2), '%Y%m%d%H%M%S')
+        end = datetime.strptime(un.group(1), '%Y%m%d') if un else start
+        weeks = round((end - start).days / 7) + 1 if un else 1
+        loc = re.search(r'LOCATION:([^\r\n]+)', e)
+        locs = loc.group(1).strip().split() if loc else []
+        place = locs[0] if locs else ''
+        teacher = ' '.join(locs[1:]) if len(locs) > 1 else ''
+        desc = re.search(r'DESCRIPTION:([^\r\n]+)', e)
+        period = ''
+        if desc:
+            m = re.search(r'第\s*(\d+)\s*[-–]\s*(\d+)\s*节', desc.group(1))
+            if m:
+                period = m.group(1) + '-' + m.group(2) + '节'
+        out.append({
+            'name': sm.group(1).strip(),
+            'day': weekdays[start.weekday()],
+            'period': period,
+            'weeks': str(weeks) + '周',
+            'start': start.strftime('%m-%d'),
+            'end': end.strftime('%m-%d'),
+            'location': place,
+            'teacher': teacher,
+        })
+    return out
+
+app = Flask(__name__)
+
+
+def _load_secret():
+    """密钥落盘复用：否则每次重启 Flask session 失效，用户被迫重新登录。"""
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), '.flask_secret')
+    try:
+        if os.path.exists(path):
+            with open(path, 'r', encoding='utf-8') as f:
+                key = f.read().strip()
+            if key:
+                return key
+        key = secrets.token_hex(32)
+        with open(path, 'w', encoding='utf-8') as f:
+            f.write(key)
+        return key
+    except Exception:
+        # ponytail: 无法落盘时退化为内存密钥，功能可用但重启会掉线
+        return secrets.token_hex(32)
+
+
+app.secret_key = _load_secret()
+
+sessions = {}
+_login_lock = threading.Lock()
+_login_in_progress = False
+
+def _uid():
+    sid = fs.get('uid')
+    if not sid:
+        sid = secrets.token_hex(16)
+        fs['uid'] = sid
+    return sid
+
+def _cm():
+    sid = _uid()
+    if sid in sessions:
+        return sessions[sid]
+    return None, None
+
+@app.route('/')
+def index():
+    return render_template('index.html')
+
+@app.route('/api/login', methods=['POST'])
+def api_login():
+    """直连登录（唯一入口）。
+
+    2026-09-11：学校已取消滑块验证码，直连 requests 登录即可成功，
+    原 `/api/login/webvpn` 路由与 Playwright 滑块兜底均已移除。
+    """
+    global _login_in_progress
+    d = request.json or {}
+    if not d.get('username') or not d.get('password'):
+        return jsonify({'ok': False, 'error': 'Missing credentials'})
+    with _login_lock:
+        if _login_in_progress:
+            return jsonify({'ok': False, 'error': 'Login in progress'})
+        _login_in_progress = True
+    try:
+        jw = JW_Session()
+        if not jw.login_by_requests(d['username'], d['password']):
+            # 失败原因不再千篇一律「密码错误」：超时/限流/弹回各归各位。
+            # 登录页 yzcskz=5（输错5次出验证码），必须提醒用户别硬试。
+            detail = getattr(jw, '_login_error', '')
+            msg = '登录未成功'
+            if detail:
+                msg += f'：{detail}'
+            else:
+                msg += '：学号或密码错误，或教务系统无响应'
+            return jsonify({'ok': False, 'error': msg})
+        sessions[_uid()] = (jw, CourseManager(jw))
+        return jsonify({'ok': True})
+    except Exception as e:
+        return jsonify({'ok': False, 'error': str(e)})
+    finally:
+        with _login_lock:
+            _login_in_progress = False
+
+@app.route('/api/login/webvpn', methods=['POST'])
+def api_login_webvpn():
+    """webvpn + CAS 统一认证登录（**绕开教务直连登录接口**）。
+
+    2026-09-14 实测：教务直连登录（/xtgl/login_slogin.html）对某些来源一律回
+    「用户名或密码不正确」，即使用官网 jsbn 原版密文提交同样被拒；
+    而走学校 webvpn + CAS 统一认证可正常登录并完整访问选课接口。
+    """
+    global _login_in_progress
+    d = request.json or {}
+    if not d.get('username') or not d.get('password'):
+        return jsonify({'ok': False, 'error': 'Missing credentials'})
+    with _login_lock:
+        if _login_in_progress:
+            return jsonify({'ok': False, 'error': 'Login in progress'})
+        _login_in_progress = True
+    try:
+        jw = JW_Session()
+        if not jw.login_by_webvpn(d['username'], d['password']):
+            detail = getattr(jw, '_login_error', '')
+            msg = 'webvpn 登录未成功'
+            msg += f'：{detail}' if detail else '：学号或密码错误，或 webvpn 无响应'
+            return jsonify({'ok': False, 'error': msg})
+        sessions[_uid()] = (jw, CourseManager(jw))
+        return jsonify({'ok': True})
+    except Exception as e:
+        return jsonify({'ok': False, 'error': str(e)})
+    finally:
+        with _login_lock:
+            _login_in_progress = False
+
+@app.route('/api/login/restore', methods=['POST'])
+def api_login_restore():
+    """从 session.json 复用 cookie 免密恢复会话。
+
+    2026-09-11 选课高峰实测：Flask 重启后内存会话清空（前端掉登录页），
+    而 session.json 的磁盘 cookie 仍然有效；且登录页有「输错5次出验证码」
+    控制（yzcskz=5），此时反复重登既可能失败又会累计错误次数。
+    前端 boot() 掉登录页前先调这里，成功则直接进主界面。
+    """
+    jw = JW_Session()
+    if not jw.restore_from_session_file():
+        detail = getattr(jw, '_login_error', '')
+        return jsonify({'ok': False,
+                        'error': detail or '没有可恢复的本地会话'})
+    sessions[_uid()] = (jw, CourseManager(jw))
+    return jsonify({'ok': True, 'username': jw.username})
+
+@app.route('/api/health', methods=['GET'])
+def api_health():
+    """会话 + 选课状态体检。
+
+    前端在启动、每次切页、以及任何请求失败时调用，用来**准确区分**
+    「登录失效」/「选课未开放」/「教务限流」/「网络不通」，
+    而不是一律弹「session 已过期」误导用户反复重登。
+    force=1 时强制重新拉取（含刷新 rwlx/xklc 轮次码）。
+    """
+    _, cm = _cm()
+    if not cm:
+        return jsonify({'ok': False, 'logged_in': False,
+                        'error_kind': 'session',
+                        'message': '尚未登录'})
+    force = request.args.get('force', '1') != '0'
+    try:
+        return jsonify(cm.health(force=force))
+    except Exception as e:
+        return jsonify({'ok': False, 'logged_in': False,
+                        'error_kind': 'network', 'message': str(e)})
+
+
+@app.route('/api/logout', methods=['POST'])
+def api_logout():
+    jw, cm = _cm()
+    if jw:
+        jw.logout()
+        sessions.pop(_uid(), None)
+    return jsonify({'ok': True})
+
+@app.route('/api/categories', methods=['GET'])
+def api_categories():
+    _, cm = _cm()
+    if not cm:
+        return jsonify({'ok': False, 'error': 'Not logged in'})
+    cats = cm.get_categories()
+    # 非选课期时 categories 为空，附状态让前端区分"没开放"与"接口异常"
+    return jsonify({
+        'ok': True,
+        'categories': cats,
+        'selection': {
+            'open': cm.selection_open,
+            'state': cm.selection_state,
+            'message': cm.selection_message,
+        },
+    })
+
+@app.route('/api/selected', methods=['POST'])
+def api_selected():
+    _, cm = _cm()
+    if not cm:
+        return jsonify({'ok': False, 'error': 'Not logged in'})
+    d = request.json or {}
+    try:
+        # 学期以 manager 为准，消除各处硬编码默认值不一致
+        result = cm.get_selected_courses(d.get('xnm') or cm.xnm, d.get('xqm') or cm.xqm)
+        return jsonify({'ok': True, **result})
+    except Exception as e:
+        return jsonify({'ok': False, 'error': str(e)})
+
+@app.route('/api/search', methods=['POST'])
+def api_search():
+    _, cm = _cm()
+    if not cm:
+        return jsonify({'ok': False, 'error': 'Not logged in'})
+    d = request.json or {}
+    # distinct 默认 True：接口返回的是教学班列表（59 条 = 10 门课），
+    # 不去重前端会出现大量重复行（大学物理实验 28 个班）。
+    # enrich 默认 True：教师/时间/地点/余量只在班级列表接口，需逐门补；
+    # 前端可传 enrich=False 换取更快返回（仅课程名/学分）。
+    # 分页为自研（教务不回真实总数，见 courses.search_courses）：
+    # page/page_size 本地切片，refresh=1 跳过块缓存强制刷新。
+    return jsonify({'ok': True, **cm.search_courses(
+        keyword=d.get('keyword', ''),
+        category_kklxdm=d.get('kklxdm', ''),
+        page=d.get('page', 1),
+        # ⚠️ 不能用 `or None`：page_size=0（一次取全交给前端本地翻页）会被 0 吞成
+        # None 从而退化为默认分页 —— 2026-09-14 实测踩过这个坑
+        page_size=(d['page_size'] if d.get('page_size') is not None else None),
+        refresh=bool(d.get('refresh', False)),
+        distinct=bool(d.get('distinct', True)),
+        enrich=bool(d.get('enrich', True)),
+    )})
+
+@app.route('/api/course/<cid>', methods=['GET'])
+def api_course_detail(cid):
+    _, cm = _cm()
+    if not cm:
+        return jsonify({'ok': False, 'error': 'Not logged in'})
+    return jsonify({'ok': True, **cm.get_course_detail(cid)})
+
+@app.route('/api/courses/enrich', methods=['POST'])
+def api_courses_enrich():
+    """按课程号批量补齐班级信息（教师/时间/地点/余量）。
+
+    供前端按需懒加载：搜索结果先出课程名，用户展开或点「查看班级」时再补。
+    """
+    _, cm = _cm()
+    if not cm:
+        return jsonify({'ok': False, 'error': 'Not logged in'})
+    d = request.json or {}
+    ids = d.get('course_ids') or []
+    if not isinstance(ids, list):
+        return jsonify({'ok': False, 'error': 'course_ids must be a list'})
+    try:
+        return jsonify({'ok': True,
+                        'detail': cm.enrich_courses(
+                            ids,
+                            max_courses=d.get('max_courses'),
+                            # 前端传 {course_id: kklxdm}：非默认板块（如通识课 10）
+                            # 必须带自己的板块码，否则查不到班级 → 「余量待查」
+                            kklxdm_map=d.get('kklxdm_map') or None)})
+    except Exception as e:
+        return jsonify({'ok': False, 'error': str(e)})
+
+@app.route('/api/cache/export', methods=['GET'])
+def api_cache_export():
+    """导出选课列表缓存（前端下载为本地 JSON 留档，可换机/换浏览器导入）。"""
+    _, cm = _cm()
+    if not cm:
+        return jsonify({'ok': False, 'error': 'Not logged in'})
+    import time as _t
+    import course_cache
+    blocks = course_cache.raw_dump(cm.xnm, cm.xqm)
+    return jsonify({
+        'ok': True,
+        'version': 1,
+        'term': '%s-%s' % (cm.xnm, cm.xqm),
+        'exported_at': _t.strftime('%Y-%m-%d %H:%M:%S'),
+        'count': sum(len(v.get('rows') or []) for v in blocks.values()),
+        'blocks': blocks,
+    })
+
+@app.route('/api/cache/import', methods=['POST'])
+def api_cache_import():
+    """导入缓存并合并（同一板块取 ts 较新者，旧数据不覆盖新数据）。"""
+    _, cm = _cm()
+    if not cm:
+        return jsonify({'ok': False, 'error': 'Not logged in'})
+    import course_cache
+    d = request.get_json(silent=True) or {}
+    blocks = d.get('blocks') if isinstance(d, dict) else None
+    if not isinstance(blocks, dict) or not blocks:
+        return jsonify({'ok': False, 'error': '文件格式不正确（缺少 blocks）'})
+    n = course_cache.merge_dump(blocks)
+    cm.clear_block_cache()      # 让内存块缓存失效，下次搜索立刻用上导入的数据
+    return jsonify({'ok': True, 'merged': n, 'term': d.get('term'),
+                    'count': d.get('count')})
+
+@app.route('/api/tasks', methods=['GET'])
+def api_tasks():
+    _, cm = _cm()
+    if not cm:
+        return jsonify({'ok': False, 'tasks': []})
+    return jsonify({'ok': True, 'tasks': [t.to_dict() for t in cm.tasks.values()]})
+
+@app.route('/api/tasks/add', methods=['POST'])
+def api_task_add():
+    _, cm = _cm()
+    if not cm:
+        return jsonify({'ok': False, 'error': 'Not logged in'})
+    d = request.json
+    # kklxdm：课程所属板块。提交时 xkkz_id 必须与 kklxdm 严格配对
+    # （见 CourseManager._submit_select），前端把当前激活的板块传进来可
+    # 省掉一次反查，并避免非主修板块的课提交失败。
+    ok, msg = cm.add_course(
+        d['course_id'],
+        course_name=d.get('course_name', ''),
+        target_jxb_id=d.get('target_jxb_id', ''),
+        interval=float(d.get('interval', 2.0)),
+        xnm=d.get('xnm'),
+        xqm=d.get('xqm'),
+        kklxdm=d.get('kklxdm') or None,
+    )
+    return jsonify({'ok': ok, 'message': msg})
+
+@app.route('/api/tasks/remove', methods=['POST'])
+def api_task_remove():
+    _, cm = _cm()
+    if not cm:
+        return jsonify({'ok': False, 'error': 'Not logged in'})
+    cm.remove_course(request.json['course_id'])
+    return jsonify({'ok': True})
+
+@app.route('/api/course/select', methods=['POST'])
+def api_course_select():
+    _, cm = _cm()
+    if not cm:
+        return jsonify({'ok': False, 'error': 'Not logged in'})
+    d = request.json or {}
+    course_id = d.get('course_id')
+    jxb_id = d.get('jxb_id')
+    if not course_id or not jxb_id:
+        return jsonify({'ok': False, 'error': 'Missing course_id or jxb_id'})
+    cm._init_selection()
+    # kklxdm 影响两件事：班级列表按板块鉴权、提交时 xkkz_id 必须与它配对。
+    # 不传会让非 01 板块的课程查不到班级 / 提交被拒（B4，2026-09-11 实测）。
+    kk = d.get('kklxdm') or cm._category_code(course_id)
+    classes = cm.get_course_detail(course_id, kklxdm=kk).get('classes', [])
+    target = next((c for c in classes if c.get('jxb_id') == jxb_id), None)
+    if not target:
+        return jsonify({'ok': False, 'error': 'Class not found'})
+    # 此前未传学期，恒用默认 2025/12，与监控路径（task 级学期）不一致
+    result = cm._submit_select(course_id, target,
+                               d.get('xnm') or cm.xnm, d.get('xqm') or cm.xqm,
+                               kklxdm=kk)
+    flag = result.get('flag') if isinstance(result, dict) else result
+    if flag == '1' or flag == 1:
+        # 选课成功 = 余量已变，清掉该课班级缓存，否则 30s 内详情还显示旧余量
+        cm._invalidate_class_cache(course_id)
+        return jsonify({'ok': True, 'result': result})
+    return jsonify({'ok': False, 'result': result, 'message': result.get('msg') if isinstance(result, dict) else str(result)})
+
+@app.route('/api/course/drop', methods=['POST'])
+def api_course_drop():
+    _, cm = _cm()
+    if not cm:
+        return jsonify({'ok': False, 'error': 'Not logged in'})
+    d = request.json or {}
+    course_id = d.get('course_id')
+    # 退课同样按板块鉴权：不传 kklxdm 会回落到默认板块，非通识课退课会失败。
+    # 前端未指定时用已选列表里的板块码反查（_category_code 走负缓存，开销可忽略）。
+    kk = d.get('kklxdm') or cm._category_code(course_id)
+    result = cm.drop_course(d.get('jxb_ids'), course_id, kklxdm=kk)
+    return jsonify({'ok': result.get('ok'), 'message': result.get('msg'), 'result': result.get('raw')})
+
+@app.route('/api/grab/accept-risk', methods=['POST'])
+def api_grab_accept_risk():
+    """抢课风险确认门（借鉴 cookie9 auto-grab 的 accept-risk 机制）。
+
+    自动抢课 = 程序按间隔自动提交选课请求，属于"账号在用户不在场时的
+    写操作"。启动前必须显式确认一次；确认结果挂在会话级 CourseManager 上，
+    重新登录后需再次确认。
+    """
+    _, cm = _cm()
+    if not cm:
+        return jsonify({'ok': False, 'error': 'Not logged in'})
+    cm.risk_accepted = True
+    return jsonify({'ok': True, 'message': '已确认抢课风险'})
+
+@app.route('/api/monitor/start', methods=['POST'])
+def api_monitor_start():
+    jw, cm = _cm()
+    if not cm:
+        return jsonify({'ok': False, 'error': 'Not logged in'})
+    # 风险门：未确认前不允许启动自动抢课（心跳也不启动，避免半开状态）
+    if not cm.risk_accepted:
+        return jsonify({'ok': False, 'error': 'risk_not_accepted',
+                        'message': '请先确认抢课风险提示（自动提交选课请求）后再启动'})
+    jw.start_heartbeat(120)
+    ok, msg = cm.start_monitoring()
+    return jsonify({'ok': ok, 'message': msg})
+
+@app.route('/api/monitor/stop', methods=['POST'])
+def api_monitor_stop():
+    jw, cm = _cm()
+    if not cm:
+        return jsonify({'ok': False, 'error': 'Not logged in'})
+    cm.stop_monitoring()
+    jw.stop_heartbeat()
+    return jsonify({'ok': True})
+
+@app.route('/api/status', methods=['GET'])
+def api_status():
+    jw, cm = _cm()
+    if not jw:
+        return jsonify({'logged_in': False})
+    return jsonify({
+        'logged_in': True,
+        'username': jw.username,
+        'monitoring': cm.status == 'running',
+        'status': cm.status,
+        'tasks': [t.to_dict() for t in cm.tasks.values()],
+        'categories': cm._categories,
+        'heartbeat': jw._heartbeat_running,
+        'risk_accepted': cm.risk_accepted,
+        'selection': {
+            'open': cm.selection_open,
+            'state': cm.selection_state,
+            'message': cm.selection_message,
+        },
+    })
+
+@app.route('/api/schedule', methods=['POST'])
+def api_schedule():
+    jw, cm = _cm()
+    if not jw:
+        return jsonify({'ok': False, 'error': 'Not logged in'})
+    d = request.json or {}
+    try:
+        r = jw.get_schedule(d.get('xnm','2026'), d.get('xqm','3'))
+        out = {'ok': True, 'schedule': r.get('schedule', [])}
+        for key in ('html_len', 'tables'):
+            if key in r:
+                out[key] = r[key]
+        from ics_gen import schedule_to_events
+        out['courses'] = schedule_to_events(r.get('schedule', []))
+        return jsonify(out)
+    except ScheduleError as e:
+        return jsonify({'ok': False, 'error': str(e), 'code': e.code, **e.extra})
+    except Exception as e:
+        return jsonify({'ok': False, 'error': str(e), 'code': 'query_failed'})
+
+@app.route('/api/exams', methods=['POST'])
+def api_exams():
+    jw, cm = _cm()
+    if not jw:
+        return jsonify({'ok': False, 'error': 'Not logged in'})
+    d = request.json or {}
+    try:
+        # 实测 2026-08-28：xqm=16 在本校恒返回 0 条，标准学期码只有 3/12
+        # （学校 12 -> 11 条、3 -> 8 条），故默认值由 16 改为 12
+        items = jw.get_exams(d.get('xnm', '2025'), d.get('xqm', '12'))
+        return jsonify({'ok': True, 'exams': items})
+    except QueryError as e:
+        return jsonify({'ok': False, 'error': str(e), 'code': e.code})
+    except Exception as e:
+        return jsonify({'ok': False, 'error': str(e), 'code': 'query_failed'})
+
+@app.route('/api/schedule-ics', methods=['GET'])
+def api_schedule_ics():
+    jw, cm = _cm()
+    if not jw:
+        return jsonify({'ok': False, 'error': 'Not logged in'})
+    try:
+        from ics_gen import schedule_to_events
+        r = jw.get_schedule(request.args.get('xnm', '2026'), request.args.get('xqm', '3'))
+        events = schedule_to_events(r.get('schedule', []))
+        return jsonify({'ok': True, 'courses': events})
+    except ScheduleError as e:
+        return jsonify({'ok': False, 'error': str(e), 'code': e.code, **e.extra})
+    except Exception as e:
+        return jsonify({'ok': False, 'error': str(e), 'code': 'query_failed'})
+
+@app.route('/api/scores', methods=['POST'])
+def api_scores():
+    jw, cm = _cm()
+    if not jw:
+        return jsonify({'ok': False, 'error': 'Not logged in'})
+    d = request.json or {}
+    try:
+        items = jw.get_scores(d.get('xnm', '2025'), d.get('xqm', '12'))
+        return jsonify({'ok': True, 'scores': items})
+    except QueryError as e:
+        return jsonify({'ok': False, 'error': str(e), 'code': e.code})
+    except Exception as e:
+        return jsonify({'ok': False, 'error': str(e), 'code': 'query_failed'})
+
+if __name__ == '__main__':
+    app.run(host='127.0.0.1', port=5000, debug=False)
