@@ -118,8 +118,9 @@ python run.py
 ├── tests/                  # 单元测试（89 个，unittest）
 ├── docs/                   # 项目文档与历史归档
 ├── work/                   # 探针、备份与参考文档（非生产代码，不入库）
-├── publish/                # 发布目录（由主目录同步生成，不打进 git）
-└── graphify-out/           # 代码知识图谱（生成物）
+├── local/                  # 本机留存的课程导出与参考资料（不入库）
+├── generated/              # 本机归档的发布包与知识图谱（不入库）
+└── publish/                # 打包时生成，同时生成 publish.zip（不入库）
 ```
 
 ## 测试

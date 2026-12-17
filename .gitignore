@@ -20,5 +20,7 @@ publish/
 publish.zip
 
 # 生成物 / 平台数据
+/local/
+/generated/
 graphify-out/
 .workbuddy/
