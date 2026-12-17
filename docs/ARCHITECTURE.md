@@ -1,0 +1,15 @@
+# 程序结构
+
+代码基线为 `582682b`。本地浏览器访问 Flask，页面通过 [本地接口](API.md) 调用后端。
+
+| 文件 | 实际职责 |
+| --- | --- |
+| [run.py](../run.py) | 启动本地服务与浏览器 |
+| [app.py](../course_grabber/app.py) | Flask 路由、会话对象与自动提交风险确认 |
+| [auth.py](../course_grabber/auth.py)、[webvpn_cas.py](../course_grabber/webvpn_cas.py) | 登录、会话恢复、心跳及教务请求 |
+| [courses.py](../course_grabber/courses.py) | 选课上下文、课程与教学班、监控任务、选退课 |
+| [course_cache.py](../course_grabber/course_cache.py) | 按学年、学期和板块保存课程列表及导入导出 |
+| [course_groups.json](../course_grabber/course_groups.json) | 课程名与课程组的静态对照 |
+| [index.html](../course_grabber/templates/index.html) | 页面、分页、班级详情、任务和已选微型课表 |
+
+课程列表按课程号聚合，教师、时间和余量由教学班查询补齐。已选微型课表使用已选列表。独立课表查询在此版本返回 `not_implemented`。

@@ -1,5 +1,7 @@
 # zf-course-grabber
 
+源码版的目录索引、工作区分工与交接记录见 `docs/PROJECT.md`。发布包不含内部文档。
+
 基于正方教务系统（zftal-ui-v5）的本地选课辅助工具。Flask 提供本地 Web 界面，requests 维持会话，支持**直连 / WebVPN 双登录入口**，核心是**轮询余量 + 自动提交**的持续抢课队列。
 
 > 仅供学习研究使用，请遵守所在学校教务管理规定。使用本工具产生的任何后果由使用者自行承担。
@@ -114,7 +116,7 @@ python run.py
 │   └── templates/
 │       └── index.html      # Web 界面（单文件，内嵌 JS/CSS）
 ├── tests/                  # 单元测试（89 个，unittest）
-├── docs/                   # 缺陷清单与交接文档
+├── docs/                   # 项目文档与历史归档
 ├── work/                   # 探针、备份与参考文档（非生产代码，不入库）
 ├── publish/                # 发布目录（由主目录同步生成，不打进 git）
 └── graphify-out/           # 代码知识图谱（生成物）
