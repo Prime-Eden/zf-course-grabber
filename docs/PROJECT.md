@@ -20,14 +20,30 @@
 | 说明与许可 | [README.md](../README.md)、[LICENSE](../LICENSE) | 根目录为源文件，打包时复制到 `publish/` |
 | 课程列表导出 | `local/exports/course_cache_2026-3.json` | 2026-09-14 导出，4 个板块、426 行，不含选退课操作流水 |
 | 选课参考资料 | `local/references/` | 教务处说明 PDF 与选课说明文本（原 `work/xuanke_shuoming.txt`） |
-| 工具依赖与历史资料 | `work/tongshi_catalog.txt`、`work/xk_api_reference.md`、`work/backup/` | 原目录本地留存 |
-| 本地样本与记录 | `work/fixtures/`、`work/probe_xsxy/` | 可能含个人数据，不在 Git 与发布包内 |
+| 选课接口历史样本 | `local/samples/selection/` | 原 `work/fixtures/xk_*.json`，含 5 份核对结果及 2 份页面相关样本 |
+| 学业查询诊断输出 | `local/diagnostics/probe_xsxy/` | 原 `work/probe_xsxy/` 的 7 份输出，可能含身份或会话信息 |
+| 旧发布目录 | `generated/releases/2026-09-11/` | `publish/` 和 `publish_v2/` 分别来自 `work/backup/20260911_publish` 和 `20260911_publish_v2` |
 | 历史发布包 | `generated/releases/2026-11-03/publish.zip` | 解压后为 `publish/`，空的 `course_grabber/static/` 目录未打包 |
 | 代码知识图谱 | `generated/graphify-out/` | 历史分析结果，记录的旧路径可能已变化 |
 
 `local/` 和 `generated/` 仅保存在原目录，Git 不同步。页面「导出缓存」通过浏览器下载，保存位置取决于浏览器设置。运行缓存仍在 `course_grabber/course_cache.json`，已选课程样本在 `work/fixtures/chosen_*.json`。
 
 `work/make_publish.py` 的输出仍为根目录的 `publish/` 和 `publish.zip`，不会自动归档到 `generated/`。
+
+## 本地工具与依赖
+
+`work/` 仅在原目录留存。表中路径均相对于该目录，按用途分组。
+
+| 用途 | 文件与目录 |
+| --- | --- |
+| 课程分组 | `extract_pdf_text.py`、`tongshi_catalog.txt`、`parse_course_groups.py` |
+| 课表离线验证 | `_verify_xkminitable.js` 读取 `fixtures/chosen_2026_3.json`，同目录另有 `chosen_2025_12.json` |
+| 课程列表与缓存 | `probe_board_blocks.py`、`warm_course_cache.py`、`verify_cache_live.py`、`verify_local_filter.py` |
+| 登录与会话 | `ck9_login_probe.py`、`diag_login_*.py`、`import_browser_cookies.py`、`verify_direct_login.py`、`webvpn_cas_probe.py` |
+| 联机验证 | `http_e2e.py`、`verify_select_roundtrip.py`。后者会实际提交选课请求 |
+| 学业查询 | `probe_xsxy/` 内保留脚本，新输出仍写入该目录 |
+| 接口参考 | `xk_api_reference.md`、`js/` |
+| 发布与历史备份 | `make_publish.py`、`backup/`。部分旧备份含登录状态 |
 
 ## 命名
 
