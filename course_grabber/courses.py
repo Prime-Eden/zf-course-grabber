@@ -3,6 +3,7 @@ import contextlib
 import json, re, time, threading, random
 from dataclasses import dataclass, field
 from enum import Enum
+from typing import Literal
 
 if __package__:
     from . import course_catalog as catalog
@@ -64,7 +65,7 @@ NODATA_MESSAGE = "对不起，当前不属于选课阶段"
 # ponytail: 单进程内存闸门即可；需要跨进程时再换文件锁/redis。
 XK_MAX_CONCURRENT = 2
 XK_MIN_INTERVAL = 0.30   # 秒
-XK_MAX_RETRY = 2         # 网络类异常重试次数（业务返回不重试）
+XK_MAX_RETRY = 2         # 仅查询遇到网络异常或限流时重试
 XK_TIMEOUT = 10          # ponytail: 抢课场景宁可快速失败重试，不要长阻塞
 
 # 课程列表补齐班级信息的默认上限。
@@ -162,6 +163,39 @@ def xk_gate(urgent=False):
             if wait > 0:
                 time.sleep(wait)
         yield
+
+
+def _write_receipt(payload):
+    """兼容教务返回的 JSON、纯文本状态码和已解析的回执。"""
+    if isinstance(payload, str):
+        try:
+            return json.loads(payload)
+        except json.JSONDecodeError:
+            return payload.strip()
+    return payload
+
+
+def _write_status(receipt):
+    """只接受明确且一致的状态。flag 允许数字和字符串，不能把布尔值当成 1。"""
+    if 'flag' in receipt:
+        status = {'1': True, '0': False, '-1': False}.get(str(receipt['flag']))
+        if 'ok' in receipt and receipt['ok'] is not status:
+            return None
+        return status
+    ok = receipt.get('ok')
+    return ok if isinstance(ok, bool) else None
+
+
+def _write_error(err, detail=None):
+    if err == 'cancelled':
+        return {'err': err, 'msg': '操作已取消，未发送请求'}
+    reason = detail or {
+        'network': '网络异常',
+        'throttle': '教务系统限流',
+        'session': '会话已过期，请重新登录',
+    }.get(err, '未收到有效回执')
+    return {'err': err, 'outcome_unknown': True,
+            'msg': f'{reason}，操作结果未知，请先复核已选列表'}
 
 
 def _hidden_inputs(html):
@@ -315,39 +349,45 @@ class CourseManager:
             k in text for k in ('访问过于频繁', '操作过于频繁', '系统繁忙', '请稍后再试')
         )
 
-    def _xk_req(self, path, method="POST", data=None, expect_json=False, urgent=False):
+    def _xk_req(self, path, method="POST", data=None, expect_json=False, urgent=False,
+                *, operation: Literal['read', 'write'] = 'read', stop_event=None):
         """选课链路统一请求入口：限流 + 退避重试 + 错误分类。
 
-        返回 (ok, payload, err_kind)；err_kind ∈ '', 'session', 'throttle', 'network'。
-        业务层返回（HTTP 200 且有内容）不算错误，由调用方自行解析 flag。
+        查询可退避重试，写入至多发送一次。urgent 只影响排队。
+        返回 (ok, payload, err_kind)，cancelled 表示发送前已取消。
         """
-        last = 'network'
-        for attempt in range(XK_MAX_RETRY + 1):
+        retries = XK_MAX_RETRY if operation == 'read' else 0
+        for attempt in range(retries + 1):
             try:
                 with xk_gate(urgent=urgent):
+                    # 排队期间任务可能已停止或重启，只检查本轮传入的原事件。
+                    if stop_event is not None and stop_event.is_set():
+                        return False, None, 'cancelled'
                     text = self.session._req(path, method=method, data=data)
-            except Exception:
-                if attempt < XK_MAX_RETRY:
-                    time.sleep(0.5 * (2 ** attempt) + random.uniform(0, 0.2))
-                    continue
-                return False, None, 'network'
+            except Exception as exc:
+                # session._req 对 HTTP 错误先调用 raise_for_status()。
+                status = getattr(getattr(exc, 'response', None), 'status_code', None)
+                if status == 401:
+                    return False, None, 'session'
+                text = None
+                err = 'throttle' if status == 429 else 'network'
+            else:
+                if self._looks_logged_out(text):
+                    return False, text, 'session'
+                if self._looks_throttled(text):
+                    err = 'throttle'
+                elif not expect_json:
+                    return True, text, ''
+                else:
+                    try:
+                        return True, json.loads(text), ''
+                    except (TypeError, ValueError):
+                        return False, text, 'network'
 
-            if self._looks_logged_out(text):
-                return False, text, 'session'
-            if self._looks_throttled(text):
-                last = 'throttle'
-                if attempt < XK_MAX_RETRY:
-                    time.sleep(1.0 * (2 ** attempt) + random.uniform(0, 0.3))
-                    continue
-                return False, text, 'throttle'
-
-            if not expect_json:
-                return True, text, ''
-            try:
-                return True, json.loads(text), ''
-            except Exception:
-                return False, text, 'network'
-        return False, None, last
+            if attempt == retries:
+                return False, text, err
+            delay, jitter = (1.0, 0.3) if err == 'throttle' else (0.5, 0.2)
+            time.sleep(delay * (2 ** attempt) + random.uniform(0, jitter))
 
     # -- Init / page context --
 
@@ -1215,8 +1255,10 @@ class CourseManager:
                 out[cid] = {"classes": [], "empty": True}
         return out
 
-    def _submit_select(self, course_id, cls, xnm='2026', xqm='3', kklxdm=None):
+    def _submit_select(self, course_id, cls, xnm='2026', xqm='3', kklxdm=None, *, stop_event=None):
         """提交选课。
+
+        stop_event 在发送前生效。outcome_unknown=True 表示需人工复核，不应自动重提。
 
         ⚠️ 2026-09-11 实测认定的两个致命字段（缺任一都会报「不在选课时间内！」）：
 
@@ -1264,21 +1306,21 @@ class CourseManager:
         data['xklc'] = info.get('xklc') or SELECT_DEFAULTS['xklc']
         # urgent: 发现余量后要立刻提交，不排轮询的队
         # _select_url 已含 ?gnmkdm=，缺了会被教务误报为「无操作权限！」（见模块常量注释）
-        ok, payload, err = self._xk_req(self._select_url, method="POST", data=data, urgent=True)
+        ok, payload, err = self._xk_req(
+            self._select_url, method="POST", data=data, urgent=True,
+            operation='write', stop_event=stop_event,
+        )
         if not ok:
-            return {"flag": "-1", "msg": err, "err": err}
-        if isinstance(payload, dict):
-            if not payload:
-                # 空对象 {} 是教务的「本次请求被忽略」——低于校验层，非成功。
-                # 2026-09-11 实测：同参数连续提交时，第 2 次起返回 {}（首次已成功或
-                # 被去重）。调用方**不能**当成功，应重新拉已选列表确认落地结果。
-                return {"flag": "-1", "msg": "教务返回空响应（请求被忽略，需复核已选列表）",
-                        "raw_empty": True}
-            return payload
-        try:
-            return json.loads(payload)
-        except Exception:
-            return {"flag": "-1", "msg": str(payload)[:500]}
+            return {"flag": "-1", **_write_error(err)}
+        receipt = _write_receipt(payload)
+        detail = None
+        if isinstance(receipt, dict):
+            if not receipt:
+                return {"flag": "-1", "raw_empty": True, **_write_error('invalid_response')}
+            if 'flag' in receipt and _write_status(receipt) is not None:
+                return receipt
+            detail = receipt.get('msg')
+        return {"flag": "-1", **_write_error('invalid_response', detail)}
 
     def drop_course(self, jxb_ids, kch_id, kklxdm=None):
         """退课。
@@ -1302,28 +1344,29 @@ class CourseManager:
             "kklxdm": kklxdm or info.get('kklxdm') or '10',
         }
         # 同 XK_SELECT：必须带 gnmkdm，否则教务回误导性的「无操作权限！」
-        ok, payload, err = self._xk_req(_xk_url(XK_DROP), method="POST", data=data, urgent=True)
+        ok, payload, err = self._xk_req(
+            _xk_url(XK_DROP), method="POST", data=data, urgent=True, operation='write',
+        )
         if not ok:
-            return {"ok": False, "msg": err, "err": err, "raw": payload}
+            return {"ok": False, "raw": payload, **_write_error(err)}
 
-        # 教务退课接口返回**纯文本数字**（"1"=成功），不是 JSON。
-        # 注意双层处理：_xk_req 若已 json.loads，payload 会是 Python 字符串 '1'
-        # 或 str '"1"'；若未解析则是原始文本 '"1"'。两种都要能判成功——
-        # 2026-09-11 实测：退课已成功但这里返回 ok=False，前端会显示"退课失败"
-        # 而课表实际已变，属典型的"成功被误报成失败"。
-        text = str(payload or '').strip().strip('"').strip()
-        if re.fullmatch(r'\d+', text):
-            ok = text == '1'
-            return {"ok": ok, "msg": "退课成功" if ok else "退课失败", "raw": payload}
-        if isinstance(payload, dict):
-            if payload.get("ok") is True:
-                return {"ok": True, "msg": payload.get("msg", "退课成功"), "raw": payload}
-            flag = payload.get("flag")
-            if flag == "1" or flag == 1:
-                return {"ok": True, "msg": payload.get("msg", "退课成功"), "raw": payload}
-            return {"ok": False, "msg": payload.get("msg") or "退课失败", "raw": payload}
-        ok = any(k in text for k in ('成功', 'success', 'true'))
-        return {"ok": ok, "msg": text[:200], "raw": payload}
+        # 教务常返回 1 或 "1"。只认完整状态，避免误判「退课未成功」。
+        receipt = _write_receipt(payload)
+        msg = None
+        if isinstance(receipt, dict):
+            msg = receipt.get('msg')
+            ok = _write_status(receipt)
+        else:
+            text = str(receipt).strip().lower()
+            if text in ('1', '成功', '退课成功', 'success', 'true'):
+                ok = True
+            elif text in ('0', '失败', '退课失败', 'false'):
+                ok = False
+            else:
+                ok = None
+        if ok is None:
+            return {"ok": False, "raw": payload, **_write_error('invalid_response', msg)}
+        return {"ok": ok, "msg": msg or ("退课成功" if ok else "退课失败"), "raw": payload}
 
     def get_status(self):
         return {
