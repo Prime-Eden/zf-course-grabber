@@ -114,18 +114,20 @@ class CourseManagerTaskTests(unittest.TestCase):
         self.assertEqual(mgr.tasks['C2'].xqm, '12')
 
     def test_monitor_respects_target_class(self):
-        for target, available, expected in [
-            ('A', ['B'], []),
-            ('A', ['B', 'A'], ['A']),
-            ('', ['B', 'A'], ['B']),
+        for target, available, full, expected in [
+            ('A', ['B'], None, []),
+            ('A', ['B', 'A'], 'A', []),
+            ('A', ['B', 'A'], None, ['A']),
+            ('', ['B', 'A'], None, ['B']),
         ]:
-            with self.subTest(target=target, available=available):
+            with self.subTest(target=target, available=available, full=full):
                 sess = FakeSession({})
                 mgr = CourseManager(sess)
                 mgr._categories = [{'kklxdm': '10', 'xkkz_id': 'round'}]
                 mgr.add_course('C1', target_jxb_id=target, kklxdm='10')
                 mgr._fetch_class_list = lambda *args, **kwargs: {
-                    'classes': [{'jxb_id': cid, 'remaining': 1, 'is_full': False}
+                    'classes': [{'jxb_id': cid, 'remaining': 0 if cid == full else 1,
+                                 'is_full': cid == full}
                                 for cid in available]
                 }
                 result = mgr._check_course('C1')

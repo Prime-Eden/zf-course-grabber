@@ -107,6 +107,7 @@ python run.py
 │   ├── app.py              # Flask API 路由层
 │   ├── auth.py             # 登录（直连 / WebVPN）/ RSA 加密 / 会话 / 心跳 / 考试 / 成绩
 │   ├── courses.py          # 课程搜索 / 余量监控 / 选课 / 退课 / 限流闸门
+│   ├── course_catalog.py   # 课程与教学班解析、筛选、分组
 │   ├── webvpn_cas.py       # 深信服 WebVPN + CAS 登录链路
 │   ├── course_cache.py     # 课程列表磁盘缓存（导入 / 导出）
 │   ├── ics_gen.py          # 课表 ICS 生成（当前未启用）
@@ -115,7 +116,7 @@ python run.py
 │   ├── static/             # 静态资源
 │   └── templates/
 │       └── index.html      # Web 界面（单文件，内嵌 JS/CSS）
-├── tests/                  # 单元测试（89 个，unittest）
+├── tests/                  # 单元测试（unittest）
 ├── docs/                   # 项目文档与历史归档
 ├── work/                   # 探针、备份与参考文档（非生产代码，不入库）
 ├── local/                  # 本机留存的课程导出与参考资料（不入库）
@@ -129,7 +130,7 @@ python run.py
 python -m unittest discover -s tests
 ```
 
-共 89 个用例，覆盖 `gnmkdm` 补码、`kklxdm` 板块配对、退课返回值判定、限流闸门、失败分类等选课链路的硬约束。
+覆盖指定教学班、`gnmkdm` 补码、`kklxdm` 板块配对、退课返回值判定、限流闸门和失败分类。
 
 ## 隐私说明
 
