@@ -1300,9 +1300,9 @@ class CourseManager:
                 return {"grabbed": False, "summary": summary, "log": summary}
             return {"grabbed": False, "summary": "未获取到班级信息", "log": "班级列表为空"}
 
-        selected_class = self._select_target_class(classes, course_id)
+        selected_class = self._select_target_class(classes, task.target_jxb_id if task else "")
         if not selected_class:
-            return {"grabbed": False, "summary": "未找到可用班级", "log": "无符合条件班级"}
+            return {"grabbed": False, "summary": "未找到指定教学班，等待刷新", "log": ""}
 
         remaining = selected_class.get("remaining", 0)
         task = self.tasks.get(course_id)
@@ -1484,12 +1484,10 @@ class CourseManager:
         self._course_category[cid] = fallback
         return fallback
 
-    def _select_target_class(self, classes, course_id):
-        task = self.tasks.get(course_id)
-        if task and task.target_jxb_id:
-            for cls in classes:
-                if cls.get("jxb_id") == task.target_jxb_id:
-                    return cls
+    @staticmethod
+    def _select_target_class(classes, target_jxb_id):
+        if target_jxb_id:
+            return next((c for c in classes if c.get("jxb_id") == target_jxb_id), None)
         for cls in classes:
             if not cls.get("is_full", True):
                 return cls

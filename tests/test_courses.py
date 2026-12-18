@@ -113,6 +113,27 @@ class CourseManagerTaskTests(unittest.TestCase):
         self.assertEqual(mgr.tasks['C2'].xnm, '2027')
         self.assertEqual(mgr.tasks['C2'].xqm, '12')
 
+    def test_monitor_respects_target_class(self):
+        for target, available, expected in [
+            ('A', ['B'], []),
+            ('A', ['B', 'A'], ['A']),
+            ('', ['B', 'A'], ['B']),
+        ]:
+            with self.subTest(target=target, available=available):
+                sess = FakeSession({})
+                mgr = CourseManager(sess)
+                mgr._categories = [{'kklxdm': '10', 'xkkz_id': 'round'}]
+                mgr.add_course('C1', target_jxb_id=target, kklxdm='10')
+                mgr._fetch_class_list = lambda *args, **kwargs: {
+                    'classes': [{'jxb_id': cid, 'remaining': 1, 'is_full': False}
+                                for cid in available]
+                }
+                result = mgr._check_course('C1')
+                submits = [c['data']['jxb_ids'] for c in sess.calls
+                           if 'xkBcZyZzxkYzb.html' in c['path']]
+                self.assertEqual(submits, expected)
+                self.assertEqual(result['grabbed'], bool(expected))
+
     def test_check_course_uses_task_level_xnm_xqm(self):
         sess = FakeSession({'njdm_id': '1', 'zyh_id': '2', 'kklxdm': '10'})
         mgr = CourseManager(sess)
