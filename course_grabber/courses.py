@@ -257,6 +257,8 @@ class CourseManager:
 
     def __init__(self, session):
         self.session = session
+        # 启停和轮询结果写回共用一把锁，查询、提交及等待都在锁外。
+        self._task_lock = threading.RLock()
         self.tasks: dict[str, GrabTask] = {}
         self._threads: dict[str, threading.Thread] = {}
         self._stop_events: dict[str, threading.Event] = {}
@@ -825,28 +827,29 @@ class CourseManager:
 
     def add_course(self, course_id, course_name="", target_jxb_id="", interval=2.0,
                    xnm=None, xqm=None, kklxdm=None):
-        if len(self.tasks) >= self.max_tasks:
-            return False, f"最多添加 {self.max_tasks} 个监控任务"
-        if not course_id:
-            return False, "课程编号为空"
-        if course_id in self.tasks:
-            return False, "该课程已在监控中"
         # 兜底跟随当前选课学期（self.xnm/self.xqm），不再写死 2025/12。
         # xqm 兼容两种写法：'1'/'2'（第几学期）与 '3'/'12'（教务学期码）。
         task_xnm = str(xnm) if xnm else self.xnm
         task_xqm = ('3' if str(xqm) == '1' else ('12' if str(xqm) == '2'
                     else (str(xqm) if xqm else self.xqm)))
-        course = CourseInfo(course_id=course_id, name=course_name or course_id)
-        task = GrabTask(
-            task_id=self._new_task_id(course_id),
-            course=course,
-            target_jxb_id=target_jxb_id,
-            interval=interval,
-            xnm=task_xnm,
-            xqm=task_xqm,
-        )
-        self.tasks[course_id] = task
-        task.add_log("已加入监控队列")
+        with self._task_lock:
+            if len(self.tasks) >= self.max_tasks:
+                return False, f"最多添加 {self.max_tasks} 个监控任务"
+            if not course_id:
+                return False, "课程编号为空"
+            if course_id in self.tasks:
+                return False, "该课程已在监控中"
+            course = CourseInfo(course_id=course_id, name=course_name or course_id)
+            task = GrabTask(
+                task_id=self._new_task_id(course_id),
+                course=course,
+                target_jxb_id=target_jxb_id,
+                interval=interval,
+                xnm=task_xnm,
+                xqm=task_xqm,
+            )
+            self.tasks[course_id] = task
+            task.add_log("已加入监控队列")
 
         # 板块配对：提交要求 kklxdm 与 xkkz_id 严格配对（见 _submit_select）。
         # 若调用方给了 kklxdm，直接按它解析出配对的 tab 并缓存；
@@ -861,63 +864,98 @@ class CourseManager:
         return True, "已加入"
 
     def remove_course(self, course_id):
-        self.stop_task(course_id)
-        task = self.tasks.pop(course_id, None)
-        if task:
-            task.add_log("已移出监控队列")
-        self._stop_events.pop(course_id, None)
+        with self._task_lock:
+            self.stop_task(course_id)
+            task = self.tasks.pop(course_id, None)
+            if task:
+                task.add_log("已移出监控队列")
+            self._stop_events.pop(course_id, None)
+            self._threads.pop(course_id, None)
 
     def start_monitoring(self):
         if not self.tasks:
             return False, "没有可监控的任务"
         self._init_selection()
-        for cid in self.tasks:
-            self.start_task(cid)
-        self.status = "running"
-        return True, f"已启动 {len(self.tasks)} 个任务"
+        with self._task_lock:
+            for cid in self.tasks:
+                self.start_task(cid)
+            return True, f"已启动 {len(self.tasks)} 个任务"
 
     def stop_monitoring(self):
-        for cid in list(self.tasks.keys()):
-            self.stop_task(cid)
-        self.status = "idle"
+        with self._task_lock:
+            for cid in self.tasks:
+                self.stop_task(cid)
+            self.status = "idle"
         return True, "已停止"
 
     def start_task(self, course_id):
-        task = self.tasks.get(course_id)
-        if not task or (task.status == TaskStatus.RUNNING and self._threads.get(course_id) and self._threads[course_id].is_alive()):
-            return
-        ev = threading.Event()
-        self._stop_events[course_id] = ev
-        task.status = TaskStatus.RUNNING
-        task.add_log("开始监控")
-        t = threading.Thread(target=self._watch_loop, args=(course_id, ev), daemon=True)
-        self._threads[course_id] = t
-        t.start()
+        with self._task_lock:
+            task = self.tasks.get(course_id)
+            thread = self._threads.get(course_id)
+            if not task or (task.status == TaskStatus.RUNNING and thread and thread.is_alive()):
+                return
+            # 同一任务重启时复用 GrabTask，每轮独立的停止事件也标识该轮线程。
+            ev = threading.Event()
+            self._stop_events[course_id] = ev
+            task.status = TaskStatus.RUNNING
+            self.status = "running"
+            task.add_log("开始监控")
+            t = threading.Thread(target=self._watch_loop, args=(course_id, ev), daemon=True)
+            self._threads[course_id] = t
+            t.start()
 
     def stop_task(self, course_id):
-        ev = self._stop_events.get(course_id)
-        if ev:
-            ev.set()
-        task = self.tasks.get(course_id)
-        if task:
-            task.status = TaskStatus.STOPPED
-            task.add_log("停止监控")
+        with self._task_lock:
+            ev = self._stop_events.get(course_id)
+            if ev:
+                ev.set()
+            task = self.tasks.get(course_id)
+            if task:
+                task.status = TaskStatus.STOPPED
+                task.add_log("停止监控")
+                if self.status == "running" and not any(
+                    t.status == TaskStatus.RUNNING for t in self.tasks.values()
+                ):
+                    self.status = "idle"
 
     def _new_task_id(self, course_id):
         return f"task_{course_id}_{int(time.time()*1000)}"
 
     # -- Core monitor / sniping logic --
 
+    def _is_current_run(self, course_id, stop_event):
+        return self._stop_events.get(course_id) is stop_event and not stop_event.is_set()
+
     def _watch_loop(self, course_id, stop_event):
-        task = self.tasks[course_id]
+        with self._task_lock:
+            if not self._is_current_run(course_id, stop_event):
+                return
+            task = self.tasks[course_id]
         # 错峰：多个任务同时启动时打散首次请求，避免瞬间打出 N 个并发请求
-        time.sleep(random.uniform(0, min(1.0, task.interval)))
-        while not stop_event.is_set():
+        delay = random.uniform(0, min(1.0, task.interval))
+        while not stop_event.wait(delay):
+            delay = task.interval
             try:
-                result = self._check_course(course_id)
+                result = self._check_course(course_id, stop_event=stop_event)
+            except Exception as e:
+                with self._task_lock:
+                    if not self._is_current_run(course_id, stop_event):
+                        return
+                    task.last_message = str(e)[:120]
+                    task.add_log(f"异常：{task.last_message}")
+                continue
+
+            with self._task_lock:
+                if not self._is_current_run(course_id, stop_event):
+                    return
                 task.attempt_count += 1
                 task.last_checked_at = self._now()
                 task.last_result = result.get("summary", "")
+                if result.get("outcome_unknown"):
+                    self.stop_task(course_id)
+                    task.last_message = task.last_result
+                    task.add_log(task.last_message)
+                    return
                 if result.get("grabbed"):
                     task.status = TaskStatus.SUCCESS
                     task.last_message = "抢课成功"
@@ -928,25 +966,25 @@ class CourseManager:
                         if cid != course_id:
                             self.stop_task(cid)
                     return
-                else:
-                    task.last_message = result.get("summary", "暂无结果")
-                    if result.get("log"):
-                        task.add_log(result.get("log"))
-                    elif task.attempt_count % 5 == 0:
-                        task.add_log(f"尝试 #{task.attempt_count}：{task.last_message}")
-            except Exception as e:
-                task.last_message = str(e)[:120]
-                task.add_log(f"异常：{task.last_message}")
-            stop_event.wait(timeout=task.interval)
+                task.last_message = result.get("summary", "暂无结果")
+                if result.get("log"):
+                    task.add_log(result.get("log"))
+                elif task.attempt_count % 5 == 0:
+                    task.add_log(f"尝试 #{task.attempt_count}：{task.last_message}")
 
-    def _check_course(self, course_id):
+    def _check_course(self, course_id, stop_event=None):
         task = self.tasks.get(course_id)
+        cancelled = {"grabbed": False, "summary": "监控已停止"}
+        if stop_event is not None and stop_event.is_set():
+            return cancelled
         # 查询与提交必须用同一学期：此前查询走 manager 级默认、提交走 task 级，两者会不一致
         class_payload = self._fetch_class_list(
             course_id,
             xnm=task.xnm if task else None,
             xqm=task.xqm if task else None,
         )
+        if stop_event is not None and stop_event.is_set():
+            return cancelled
         classes = class_payload.get("classes", [])
         if not classes:
             err = class_payload.get('error', '') or ''
@@ -962,7 +1000,6 @@ class CourseManager:
             return {"grabbed": False, "summary": "未找到指定教学班，等待刷新", "log": ""}
 
         remaining = selected_class.get("remaining", 0)
-        task = self.tasks.get(course_id)
         if remaining <= 0:
             if task and task.attempt_count in (1, 5, 15, 30):
                 return {
@@ -972,7 +1009,6 @@ class CourseManager:
                 }
             return {"grabbed": False, "summary": f"当前剩余 {remaining}", "log": ""}
 
-        task = self.tasks.get(course_id)
         # 提交必须用「该课程所属板块」的 kklxdm + xkkz_id 配对（见 _submit_select）。
         # 用 tab[0] 会让非主修板块的课提交失败，且报错文案误导（实测回「无操作权限！」）。
         #
@@ -982,11 +1018,20 @@ class CourseManager:
         # 不会每轮重试都打 6 个请求（教学班轮询间隔 ≥2s，教务限流阈值为连续 >5 次）。
         cat = self._course_category.get(str(course_id))
         kk = (cat or {}).get('kklxdm') or self._category_code(course_id)
+        if stop_event is not None and stop_event.is_set():
+            return cancelled
+        submit_kwargs = {"stop_event": stop_event} if stop_event is not None else {}
         select_payload = self._submit_select(
             course_id, selected_class,
             task.xnm if task else self.xnm, task.xqm if task else self.xqm,
-            kklxdm=kk,
+            kklxdm=kk, **submit_kwargs,
         )
+        if select_payload.get("outcome_unknown"):
+            return {
+                "grabbed": False,
+                "outcome_unknown": True,
+                "summary": "选课结果未知，请人工复核已选课程后再决定是否重试",
+            }
         flag = select_payload.get("flag")
         msg = select_payload.get("msg", str(select_payload))
         if flag == "1" or flag == 1:
