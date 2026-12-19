@@ -436,13 +436,15 @@ def api_status():
     jw, cm = _cm()
     if not jw:
         return jsonify({'logged_in': False})
+    snapshot = cm.get_status()
     return jsonify({
         'logged_in': True,
         'username': jw.username,
-        'monitoring': cm.status == 'running',
-        'status': cm.status,
-        'tasks': [t.to_dict() for t in cm.tasks.values()],
-        'categories': cm._categories,
+        'monitoring': snapshot['status'] == 'running',
+        'status': snapshot['status'],
+        'tasks': snapshot['tasks'],
+        'writes': snapshot['writes'],
+        'categories': snapshot['categories'],
         'heartbeat': jw._heartbeat_running,
         'risk_accepted': cm.risk_accepted,
         'selection': {

@@ -293,6 +293,9 @@ class CourseManager:
         self.session = session
         # 启停和轮询结果写回共用一把锁，查询、提交及等待都在锁外。
         self._task_lock = threading.RLock()
+        self._writes = {}
+        self._write_sequence = 0
+        self._start_generation = 0
         self.tasks: dict[str, GrabTask] = {}
         self._threads: dict[str, threading.Thread] = {}
         self._stop_events: dict[str, threading.Event] = {}
@@ -352,7 +355,7 @@ class CourseManager:
         )
 
     def _xk_req(self, path, method="POST", data=None, expect_json=False, urgent=False,
-                *, operation: Literal['read', 'write'] = 'read', stop_event=None):
+                  *, operation: Literal['read', 'write'] = 'read', stop_event=None, before_send=None):
         """选课链路统一请求入口：限流 + 退避重试 + 错误分类。
 
         查询可退避重试，写入至多发送一次。urgent 只影响排队。
@@ -362,8 +365,10 @@ class CourseManager:
         for attempt in range(retries + 1):
             try:
                 with xk_gate(urgent=urgent):
+                    if before_send is not None and not before_send():
+                        return False, None, 'cancelled'
                     # 排队期间任务可能已停止或重启，只检查本轮传入的原事件。
-                    if stop_event is not None and stop_event.is_set():
+                    if before_send is None and stop_event is not None and stop_event.is_set():
                         return False, None, 'cancelled'
                     text = self.session._req(path, method=method, data=data)
             except Exception as exc:
@@ -913,16 +918,24 @@ class CourseManager:
             self._threads.pop(course_id, None)
 
     def start_monitoring(self):
-        if not self.tasks:
-            return False, "没有可监控的任务"
+        with self._task_lock:
+            if not self.tasks:
+                return False, "没有可监控的任务"
+            self._start_generation += 1
+            generation = self._start_generation
+            tasks = list(self.tasks.items())
         self._init_selection()
         with self._task_lock:
-            for cid in self.tasks:
-                self.start_task(cid)
+            if generation != self._start_generation:
+                return False, "启动已取消"
+            for cid, task in tasks:
+                if self.tasks.get(cid) is task:
+                    self.start_task(cid)
             return True, f"已启动 {len(self.tasks)} 个任务"
 
     def stop_monitoring(self):
         with self._task_lock:
+            self._start_generation += 1
             for cid in self.tasks:
                 self.stop_task(cid)
             self.status = "idle"
@@ -946,6 +959,7 @@ class CourseManager:
 
     def stop_task(self, course_id):
         with self._task_lock:
+            self._start_generation += 1
             ev = self._stop_events.get(course_id)
             if ev:
                 ev.set()
@@ -1070,7 +1084,7 @@ class CourseManager:
             return {
                 "grabbed": False,
                 "outcome_unknown": True,
-                "summary": "选课结果未知，请人工复核已选课程后再决定是否重试",
+                "summary": "选课结果未知，请人工复核已选课程；当前会话禁止重复提交",
             }
         flag = select_payload.get("flag")
         msg = select_payload.get("msg", str(select_payload))
@@ -1301,6 +1315,46 @@ class CourseManager:
         return out
 
     def _submit_select(self, course_id, cls, xnm='2026', xqm='3', kklxdm=None, *, stop_event=None):
+        # The key is also the actual wire identity; teaching-class changes cannot bypass it.
+        course_id, xnm, xqm = str(course_id).strip(), str(xnm).strip(), str(xqm).strip()
+        xqm = {'1': '3', '2': '12'}.get(xqm, xqm)
+        key = (xnm, xqm, course_id)
+        with self._task_lock:
+            if stop_event is not None and stop_event.is_set():
+                return {'flag': '-1', **_write_error('cancelled')}
+            if key in self._writes:
+                return {'flag': '-1', 'outcome_unknown': True,
+                        'write_id': self._writes[key]['write_id'],
+                        'msg': '该课程已有写入记录，禁止重复提交，请人工复核'}
+            self._write_sequence += 1
+            record = {'write_id': self._write_sequence, 'xnm': xnm, 'xqm': xqm,
+                      'course_id': course_id, 'state': 'pending'}
+            self._writes[key] = record
+
+        def commit_send():
+            # Stop and the send commitment have one ordering, without locking network IO.
+            with self._task_lock:
+                if stop_event is not None and stop_event.is_set():
+                    return False
+                record['state'] = 'sent'
+                return True
+
+        result = {'flag': '-1', **_write_error('network')}
+        try:
+            result = self._send_select(course_id, cls, xnm, xqm, kklxdm,
+                                       stop_event=stop_event, before_send=commit_send)
+            return {**result, 'write_id': record['write_id']}
+        finally:
+            with self._task_lock:
+                status = _write_status(result)
+                if result.get('err') == 'cancelled' or (
+                    not result.get('outcome_unknown') and status is False
+                ):
+                    self._writes.pop(key)
+                else:
+                    record['state'] = 'success' if status is True else 'unknown'
+
+    def _send_select(self, course_id, cls, xnm='2026', xqm='3', kklxdm=None, *, stop_event=None, before_send=None):
         """提交选课。
 
         stop_event 在发送前生效。outcome_unknown=True 表示需人工复核，不应自动重提。
@@ -1353,7 +1407,7 @@ class CourseManager:
         # _select_url 已含 ?gnmkdm=，缺了会被教务误报为「无操作权限！」（见模块常量注释）
         ok, payload, err = self._xk_req(
             self._select_url, method="POST", data=data, urgent=True,
-            operation='write', stop_event=stop_event,
+            operation='write', stop_event=stop_event, before_send=before_send,
         )
         if not ok:
             return {"flag": "-1", **_write_error(err)}
@@ -1414,12 +1468,16 @@ class CourseManager:
         return {"ok": ok, "msg": msg or ("退课成功" if ok else "退课失败"), "raw": payload}
 
     def get_status(self):
-        return {
-            "status": self.status,
-            "tasks": [t.to_dict() for t in self.tasks.values()],
-            "categories": self._categories,
-            "initialized": self._initialized,
-        }
+        with self._task_lock:
+            writes = [dict(record, message='禁止重复提交；请复核已选课程，当前不支持解除写入保护')
+                      for record in self._writes.values()]
+            return {
+                "writes": writes,
+                "status": self.status,
+                "tasks": [t.to_dict() for t in self.tasks.values()],
+                "categories": self._categories,
+                "initialized": self._initialized,
+            }
 
     def health(self, force=True):
         """会话与选课状态体检 —— 供前端准确区分三种"用不了"的情形。

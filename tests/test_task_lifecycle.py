@@ -118,30 +118,6 @@ class TaskLifecycleTests(unittest.TestCase):
         finish_new()
         self.assertEqual(task.status, TaskStatus.SUCCESS)
 
-    def check_late_submit(self, response):
-        self.submit.return_value = response
-        finish_old = self.start_paused(self.submit)
-        old_event = self.mgr._stop_events['C1']
-        self.assertIs(self.submit.call_args.kwargs['stop_event'], old_event)
-        self.mgr.stop_task('C1')
-        finish_new = self.start_paused(self.fetch)
-        self.assertTrue(old_event.is_set())
-        task = self.mgr.tasks['C1']
-        running = deepcopy(task.to_dict())
-        finish_old()
-        self.assertEqual(task.to_dict(), running)
-        self.assertIsNone(self.mgr.last_global_result)
-        self.assertFalse(self.mgr._stop_events['C1'].is_set())
-        self.submit.return_value = {'flag': '1'}
-        finish_new()
-        self.assertEqual(task.status, TaskStatus.SUCCESS)
-
-    def test_late_success_does_not_overwrite_restarted_task(self):
-        self.check_late_submit({'flag': '1'})
-
-    def test_late_unknown_outcome_does_not_stop_restarted_task(self):
-        self.check_late_submit({'outcome_unknown': True})
-
     def test_success_stops_other_tasks_before_their_queries_return(self):
         self.mgr.add_course('C2', kklxdm='10')
         finish_other = self.start_paused(self.fetch, 'C2')

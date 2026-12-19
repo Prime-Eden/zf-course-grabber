@@ -87,6 +87,8 @@ class RequestPolicyTests(unittest.TestCase):
         self.assertIn('复核', result['msg'])
 
     def _write_once(self, action, response):
+        # Each receipt sample is an independent session; retained writes are tested separately.
+        self.manager = courses.CourseManager(SimpleNamespace(student_info={}, _req=self.request))
         self.request.reset_mock()
         self.sleep.reset_mock()
         # 若误重发，第二次会收到成功回执，掩盖第一次的未知结果。
