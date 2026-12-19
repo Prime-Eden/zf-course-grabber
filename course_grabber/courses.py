@@ -1316,7 +1316,7 @@ class CourseManager:
 
     def _submit_select(self, course_id, cls, xnm='2026', xqm='3', kklxdm=None, *, stop_event=None):
         # The key is also the actual wire identity; teaching-class changes cannot bypass it.
-        cls = dict(cls)
+        cls = {'jxb_id': cls.get('jxb_id', '')}
         course_id, xnm, xqm = str(course_id).strip(), str(xnm).strip(), str(xqm).strip()
         xqm = {'1': '3', '2': '12'}.get(xqm, xqm)
         key = (xnm, xqm, course_id)
