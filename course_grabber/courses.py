@@ -1316,6 +1316,7 @@ class CourseManager:
 
     def _submit_select(self, course_id, cls, xnm='2026', xqm='3', kklxdm=None, *, stop_event=None):
         # The key is also the actual wire identity; teaching-class changes cannot bypass it.
+        cls = dict(cls)
         course_id, xnm, xqm = str(course_id).strip(), str(xnm).strip(), str(xqm).strip()
         xqm = {'1': '3', '2': '12'}.get(xqm, xqm)
         key = (xnm, xqm, course_id)
@@ -1328,7 +1329,7 @@ class CourseManager:
                         'msg': '该课程已有写入记录，禁止重复提交，请人工复核'}
             self._write_sequence += 1
             record = {'write_id': self._write_sequence, 'xnm': xnm, 'xqm': xqm,
-                      'course_id': course_id, 'state': 'pending'}
+                      'course_id': course_id, 'state': 'pending', '_jxb_id': cls.get('jxb_id', '')}
             self._writes[key] = record
 
         def commit_send():
@@ -1421,6 +1422,13 @@ class CourseManager:
             detail = receipt.get('msg')
         return {"flag": "-1", **_write_error('invalid_response', detail)}
 
+    def _stop_selection_runs(self, key):
+        # Called under _task_lock, including while a monitor start is initializing.
+        self._start_generation += 1
+        for cid, task in self.tasks.items():
+            if (str(task.xnm), str(task.xqm), str(task.course.course_id).strip()) == key:
+                self.stop_task(cid)
+
     def drop_course(self, jxb_ids, kch_id, kklxdm=None):
         """退课。
 
@@ -1442,6 +1450,16 @@ class CourseManager:
             "zyh_id": info.get('zyh_id', ''),
             "kklxdm": kklxdm or info.get('kklxdm') or '10',
         }
+        # Match the actual drop payload, not mutable manager defaults or inferred aliases.
+        key = (str(data['xkxnm']), str(data['xkxqm']), str(data['kch_id']))
+        binding = None
+        with self._task_lock:
+            record = self._writes.get(key)
+            if (record is not None and record['state'] == 'success'
+                    and isinstance(jxb_ids, str) and jxb_ids.strip() and ',' not in jxb_ids
+                    and record['_jxb_id'] == jxb_ids):
+                binding = (record, record['write_id'])
+                self._stop_selection_runs(key)
         # 同 XK_SELECT：必须带 gnmkdm，否则教务回误导性的「无操作权限！」
         ok, payload, err = self._xk_req(
             _xk_url(XK_DROP), method="POST", data=data, urgent=True, operation='write',
@@ -1465,11 +1483,21 @@ class CourseManager:
                 ok = None
         if ok is None:
             return {"ok": False, "raw": payload, **_write_error('invalid_response', msg)}
+        if ok is True and binding is not None:
+            with self._task_lock:
+                record, write_id = binding
+                current = self._writes.get(key)
+                if (current is record and current['write_id'] == write_id
+                        and current['state'] == 'success' and current['_jxb_id'] == data['jxb_ids']
+                        and (current['xnm'], current['xqm'], current['course_id']) == key):
+                    self._stop_selection_runs(key)
+                    self._writes.pop(key)
         return {"ok": ok, "msg": msg or ("退课成功" if ok else "退课失败"), "raw": payload}
 
     def get_status(self):
         with self._task_lock:
-            writes = [dict(record, message='禁止重复提交；请复核已选课程，当前不支持解除写入保护')
+            writes = [dict({k: v for k, v in record.items() if k != '_jxb_id'},
+                           message='禁止重复提交；仅已成功记录可凭同班同学期明确退课成功解除；未知结果保持阻断')
                       for record in self._writes.values()]
             return {
                 "writes": writes,
