@@ -64,7 +64,8 @@ class JW_Session:
         self.student_info = {}
         self._heartbeat_thread = None
         self._heartbeat_running = False
-        self._heartbeat_stop = threading.Event()
+        self._heartbeat_lock = threading.Lock()
+        self._heartbeat_stop = None
 
     def _req(self, path, method='GET', data=None, expect_json=False):
         url = urljoin(self.base_url, path)
@@ -153,34 +154,43 @@ class JW_Session:
     # -- Heartbeat / keep-alive --
 
     def start_heartbeat(self, interval=120):
-        if self._heartbeat_running:
-            return
-        self._heartbeat_running = True
-        self._heartbeat_stop.clear()   # 支持停止后重启
-        self._heartbeat_thread = threading.Thread(
-            target=self._heartbeat_loop, args=(interval,), daemon=True
-        )
-        self._heartbeat_thread.start()
+        with self._heartbeat_lock:
+            if self._heartbeat_running or not self.logged_in:
+                return
+            # 每轮独立，重启不能重新放行尚未退出的旧线程。
+            self._heartbeat_stop = threading.Event()
+            self._heartbeat_thread = threading.Thread(
+                target=self._heartbeat_loop, args=(interval, self._heartbeat_stop), daemon=True
+            )
+            self._heartbeat_thread.start()
+            self._heartbeat_running = True
 
     def stop_heartbeat(self):
-        # 用 Event 唤醒而非只置标志 —— 旧实现 stop 后线程还要睡满
-        # 一个完整 interval（120s）才能退出，退出请求形同虚设。
-        self._heartbeat_running = False
-        if self._heartbeat_stop is not None:
-            self._heartbeat_stop.set()
+        with self._heartbeat_lock:
+            self._heartbeat_running = False
+            if self._heartbeat_stop is not None:
+                self._heartbeat_stop.set()
 
-    def _heartbeat_loop(self, interval):
-        while self._heartbeat_running:
-            # Event.wait 替代 time.sleep：stop_heartbeat() 时立即醒来退出，
-            # 不再傻等一个完整周期。
-            if self._heartbeat_stop.wait(interval):
-                break
-            if not self._heartbeat_running:
-                break
+    def _heartbeat_loop(self, interval, stop):
+        while not stop.wait(interval):
+            if stop.is_set():
+                return
             try:
-                self._req('/xtgl/index_initMenu.html')
-            except:
-                pass
+                page = self._req('/xtgl/index_initMenu.html')
+            except requests.HTTPError as exc:
+                if getattr(exc.response, 'status_code', None) != 401:
+                    continue
+            except Exception:
+                continue
+            else:
+                if not any(marker in page for marker in ('用户登录', 'login_slogin', '会话已过期')):
+                    continue
+            with self._heartbeat_lock:
+                if not stop.is_set():
+                    self.logged_in = False
+                    self._heartbeat_running = False
+                    stop.set()
+            return
 
     def _fetch_login_page(self, retries=2):
         """取登录页（带容错）。
