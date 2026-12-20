@@ -10,11 +10,12 @@
 结构（course_cache.json）：
     {
       "2026|3|01": {"term": "2026-3", "block": "01", "ts": 1789..., "count": 59,
+                    "source": "selection",
                     "rows": [ ...原始课程行... ]},
       ...
     }
     键 = "<xnm>|<xqm>|<板块码>"，rows 存**原始教学班行**（与 _fetch_block_rows 同构），
-    这样磁盘缓存与网络抓取走完全相同的下游聚合/筛选逻辑，不存在两套解析。
+    ts 为采集时间，source 区分本机抓取（selection）、导入（import）和旧留档（legacy）。
 
 并发：Flask 多线程访问，读写都持模块级锁；写盘用「临时文件 + 原子替换」。
 """
@@ -22,6 +23,7 @@ import json
 import os
 import threading
 import time
+from copy import deepcopy
 
 CACHE_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)),
                           'course_cache.json')
@@ -43,27 +45,42 @@ def _load():
     try:
         with open(CACHE_FILE, encoding='utf-8') as f:
             data = json.load(f)
-        _cache = data if isinstance(data, dict) else {}
-    except Exception:
-        _cache = {}
+    except FileNotFoundError:
+        data = {}
+    if not isinstance(data, dict) or not all(isinstance(e, dict) for e in data.values()):
+        raise ValueError('课程缓存格式错误')
+    for entry in data.values():
+        entry.setdefault('source', 'legacy')
+    _cache = data
     return _cache
 
 
-def _flush_locked():
-    """原子写盘：先写 .tmp 再 os.replace，避免中断产生半截文件。"""
+def _flush_locked(data):
+    """原子替换成功后才公布新快照，失败时内存与磁盘仍指向上一次留档。"""
+    global _cache
     tmp = CACHE_FILE + '.tmp'
     try:
         with open(tmp, 'w', encoding='utf-8') as f:
-            json.dump(_cache, f, ensure_ascii=False)
+            json.dump(data, f, ensure_ascii=False)
         os.replace(tmp, CACHE_FILE)
-        return True
-    except Exception:
+    except (OSError, TypeError, ValueError):
         try:
-            if os.path.exists(tmp):
-                os.remove(tmp)
-        except Exception:
+            os.remove(tmp)
+        except OSError:
             pass
-        return False
+        raise
+    _cache = data
+
+
+def _entry(xnm, xqm, block, rows, ts, source):
+    return {
+        'term': '%s-%s' % (xnm, xqm),
+        'block': block,
+        'ts': ts,
+        'source': source,
+        'count': len(rows),
+        'rows': deepcopy(rows),
+    }
 
 
 def save_block(xnm, xqm, block, rows):
@@ -71,16 +88,27 @@ def save_block(xnm, xqm, block, rows):
     if DISABLED or not rows:
         return False
     with _lock:
-        c = _load()
-        k = _key(xnm, xqm, block)
-        c[k] = {
-            'term': '%s-%s' % (xnm or '', xqm or ''),
-            'block': block or '',
-            'ts': time.time(),
-            'count': len(rows),
-            'rows': rows,
-        }
-        return _flush_locked()
+        data = _load().copy()
+        data[_key(xnm, xqm, block)] = _entry(xnm, xqm, block, rows, time.time(), 'selection')
+        try:
+            _flush_locked(data)
+        except (OSError, TypeError, ValueError):
+            return False
+        return True
+
+
+def _offline_entry(entry):
+    """导出保留原值。浏览时禁止用历史容量和人数重新推算实时余量。"""
+    snapshot = deepcopy(entry)
+    for row in snapshot['rows']:
+        for field in ('capacity', 'selected', 'remaining'):
+            if field in row:
+                row[field] = ''
+        row.pop('is_full', None)
+        row.pop('classes', None)
+        if 'detail_loaded' in row:
+            row['detail_loaded'] = False
+    return snapshot
 
 
 def get_block(xnm, xqm, block):
@@ -91,6 +119,7 @@ def get_block(xnm, xqm, block):
         e = _load().get(_key(xnm, xqm, block))
     if not e or not e.get('rows'):
         return None, None
+    e = _offline_entry(e)
     return e['rows'], e
 
 
@@ -102,7 +131,7 @@ def get_any_block(xnm, xqm):
     if DISABLED:
         return None, []
     with _lock:
-        items = [e for k, e in _load().items()
+        items = [_offline_entry(e) for k, e in _load().items()
                  if k.startswith('%s|%s|' % (xnm or '', xqm or ''))]
     if not items:
         return None, []
@@ -132,6 +161,7 @@ def status(xnm=None, xqm=None):
             'block': e.get('block'),
             'count': e.get('count'),
             'ts': e.get('ts'),
+            'source': e['source'],
             'saved_at': time.strftime('%Y-%m-%d %H:%M', time.localtime(e.get('ts') or 0)),
         })
     out.sort(key=lambda x: x.get('ts') or 0, reverse=True)
@@ -140,15 +170,13 @@ def status(xnm=None, xqm=None):
 
 def clear(xnm=None, xqm=None):
     """清空（可只清某学期）。返回清掉的条数。"""
-    global _cache
     with _lock:
         c = _load()
         prefix = '%s|%s|' % (xnm or '', xqm or '') if xnm else None
-        keys = [k for k in c if (not prefix or k.startswith(prefix))]
-        for k in keys:
-            c.pop(k, None)
-        _flush_locked()
-        return len(keys)
+        kept = {k: v for k, v in c.items() if prefix and not k.startswith(prefix)}
+        if len(kept) != len(c):
+            _flush_locked(kept)
+        return len(c) - len(kept)
 
 
 def raw_dump(xnm=None, xqm=None):
@@ -156,8 +184,34 @@ def raw_dump(xnm=None, xqm=None):
     with _lock:
         c = _load()
         prefix = '%s|%s|' % (xnm or '', xqm or '') if xnm else None
-        return {k: v for k, v in c.items()
+        return {k: deepcopy(v) for k, v in c.items()
                 if (not prefix or k.startswith(prefix)) and v.get('rows')}
+
+
+def _import_entry(key, value):
+    """兼容旧导出缺省的元数据，拒绝错期、错板块或残缺的留档。"""
+    parts = key.split('|') if isinstance(key, str) else []
+    if len(parts) != 3 or not all(parts) or not isinstance(value, dict):
+        return None
+    xnm, xqm, block = parts
+    term = '%s-%s' % (xnm, xqm)
+    if value.get('term', term) != term or value.get('block', block) != block:
+        return None
+    rows, ts = value.get('rows'), value.get('ts')
+    if not isinstance(rows, list) or not rows or value.get('count', len(rows)) != len(rows):
+        return None
+    for row in rows:
+        if not isinstance(row, dict) or not row.get('class_id'):
+            return None
+        if any(type(row.get(k, '')) not in (str, int) for k in ('class_id', 'course_id')):
+            return None
+    if type(ts) not in (int, float) or ts <= 0:
+        return None
+    try:
+        time.localtime(ts)  # 与 status 一致，拒绝非有限或超出可显示范围的时间
+    except (OverflowError, OSError, ValueError):
+        return None
+    return _entry(xnm, xqm, block, rows, ts, 'import')
 
 
 def merge_dump(dump):
@@ -169,15 +223,16 @@ def merge_dump(dump):
         return 0
     n = 0
     with _lock:
-        c = _load()
+        c = _load().copy()
         for k, v in dump.items():
-            if not isinstance(v, dict) or not v.get('rows'):
+            entry = _import_entry(k, v)
+            if entry is None:
                 continue
             old = c.get(k)
-            if old and (old.get('ts') or 0) >= (v.get('ts') or 0):
+            if old and (old.get('ts') or 0) >= entry['ts']:
                 continue
-            c[k] = v
+            c[k] = entry
             n += 1
         if n:
-            _flush_locked()
+            _flush_locked(c)
     return n
