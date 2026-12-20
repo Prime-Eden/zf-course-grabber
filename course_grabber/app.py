@@ -1,6 +1,6 @@
 from flask import Flask, render_template, request, jsonify, session as fs
 from auth import JW_Session, ScheduleError, QueryError
-from courses import CourseManager
+from courses import CourseManager, MONITOR_MIN_INTERVAL
 import os, secrets, threading
 import hashlib
 import re
@@ -418,9 +418,9 @@ def api_task_add():
     d = request.json
     try:
         item = _plan_item(d)
-        interval = float(d.get('interval', 2))
-        if not 2 <= interval <= threading.TIMEOUT_MAX:
-            raise ValueError('监控间隔至少 2 秒')
+        interval = float(d.get('interval', MONITOR_MIN_INTERVAL))
+        if not MONITOR_MIN_INTERVAL <= interval <= threading.TIMEOUT_MAX:
+            raise ValueError(f'监控间隔至少 {MONITOR_MIN_INTERVAL:g} 秒')
         context = _selection_context(cm, d)
         ok, msg = cm.add_course(**item, interval=interval, xnm=context['term'][0], xqm=context['term'][1])
     except (ValueError, TypeError, OverflowError) as exc:

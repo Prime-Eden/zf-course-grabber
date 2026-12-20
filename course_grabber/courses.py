@@ -66,6 +66,8 @@ NODATA_MESSAGE = "对不起，当前不属于选课阶段"
 # ponytail: 单进程内存闸门即可；需要跨进程时再换文件锁/redis。
 XK_MAX_CONCURRENT = 2
 SELECTION_REFRESH_INTERVAL = 30
+OPENING_REFRESH_INTERVAL = 0.75  # 等待阶段时共享入口和补头两次读，独立于写入资格有效期
+MONITOR_MIN_INTERVAL = 0.5
 XK_MIN_INTERVAL = 0.30   # 秒
 XK_MAX_RETRY = 2         # 仅查询遇到网络异常或限流时重试
 XK_TIMEOUT = 10          # ponytail: 抢课场景宁可快速失败重试，不要长阻塞
@@ -150,21 +152,26 @@ _xk_lock = threading.Lock()
 
 @contextlib.contextmanager
 def xk_gate(urgent=False):
-    """限流闸门：并发上限 + 最小间隔（预约制，避免多线程同时放行）。
+    """限流闸门：并发上限 + 相邻两次实际读放行的最小间隔。
 
     urgent=True 用于"发现余量 → 立即提交"，跳过排队但仍受并发上限约束，
     保证抢课响应不被轮询拖慢。
     """
-    with _xk_sem:
-        if not urgent:
-            with _xk_lock:
-                now = time.time()
-                slot = max(now, _xk_last[0] + XK_MIN_INTERVAL)
-                _xk_last[0] = slot
-                wait = slot - now
-            if wait > 0:
-                time.sleep(wait)
+    if urgent:
+        with _xk_sem:
+            yield
+        return
+    # 等待读间隔不占并发位。拿到并发位后再计时，避免慢请求释放后连发。
+    with _xk_lock:
+        wait = _xk_last[0] + XK_MIN_INTERVAL - time.perf_counter()
+        if wait > 0:
+            time.sleep(wait)
+        _xk_sem.acquire()
+        _xk_last[0] = time.perf_counter()
+    try:
         yield
+    finally:
+        _xk_sem.release()
 
 
 def _write_receipt(payload):
@@ -253,6 +260,7 @@ class MonitorRun(threading.Event):
         self.phase = phase
         self.confirmation = confirmation
         self.active_round = None
+        self.read_started = None
 
 
 @dataclass
@@ -260,7 +268,7 @@ class GrabTask:
     task_id: str
     course: CourseInfo
     target_jxb_id: str = ""
-    interval: float = 2.0
+    interval: float = MONITOR_MIN_INTERVAL
     status: TaskStatus = TaskStatus.IDLE
     attempt_count: int = 0
     last_message: str = ""
@@ -555,9 +563,10 @@ class CourseManager:
                 'source': context['source'] if context and context['generation'] == self._selection_generation else 'stale',
                 'ready': self._context_current(context, write=True)}
 
-    def _refresh_selection_if_due(self):
+    def _refresh_selection_if_due(self, *, waiting=False):
         with self._task_lock:
-            if 0 <= self._now() - self._last_selection_refresh < SELECTION_REFRESH_INTERVAL:
+            interval = OPENING_REFRESH_INTERVAL if waiting else SELECTION_REFRESH_INTERVAL
+            if self.selection_state == 'refreshing' or 0 <= self._now() - self._last_selection_refresh < interval:
                 return
             self._last_selection_refresh = self._now()
         self._init_selection(force=True)
@@ -893,7 +902,7 @@ class CourseManager:
 
     # -- Task management --
 
-    def add_course(self, course_id, course_name="", target_jxb_id="", interval=2.0,
+    def add_course(self, course_id, course_name="", target_jxb_id="", interval=MONITOR_MIN_INTERVAL,
                    xnm=None, xqm=None, kklxdm=None, choices=None):
         if choices is not None and (target_jxb_id or not self.valid_choices(choices)):
             return False, '请按顺序选择不重复的教学班'
@@ -1099,15 +1108,31 @@ class CourseManager:
     def _is_current_run(self, course_id, stop_event):
         return self._stop_events.get(course_id) is stop_event and not stop_event.is_set()
 
+    def _next_poll_delay(self, task, run):
+        if run.read_started is not None:
+            active = sum(t.status == TaskStatus.RUNNING for t in self.tasks.values())
+            period = max(task.interval, active * XK_MIN_INTERVAL)
+            elapsed = time.perf_counter() - run.read_started
+            # 跨过的整周期直接丢弃，不补发。
+            return period - elapsed % period
+        if run.active_round is None:
+            age = self._now() - self._last_selection_refresh
+            if 0 <= age < OPENING_REFRESH_INTERVAL:
+                return OPENING_REFRESH_INTERVAL - age
+            return MONITOR_MIN_INTERVAL
+        return task.interval
+
     def _watch_loop(self, course_id, stop_event):
         with self._task_lock:
             if not self._is_current_run(course_id, stop_event):
                 return
             task = self.tasks[course_id]
-        # 错峰：多个任务同时启动时打散首次请求，避免瞬间打出 N 个并发请求
-        delay = random.uniform(0, min(1.0, task.interval))
+        # 首查由读闸门错峰，后续按实际发起时间计周期，不累加响应耗时。
+        delay = 0
         while not stop_event.wait(delay):
-            delay = task.interval
+            stop_event.read_started = None
+            # 读重试耗尽或发生异常时，保留原来的至少两秒冷却。
+            delay = max(2.0, task.interval)
             try:
                 result = self._check_course(course_id, stop_event=stop_event)
             except Exception as e:
@@ -1124,6 +1149,8 @@ class CourseManager:
             with self._task_lock:
                 if not self._is_current_run(course_id, stop_event):
                     return
+                if not result.get('read_error'):
+                    delay = self._next_poll_delay(task, stop_event)
                 if result.get('context_changed') and stop_event.confirmation is None:
                     continue
                 task.attempt_count += 1
@@ -1153,7 +1180,8 @@ class CourseManager:
         cancelled = {"grabbed": False, "summary": "监控已停止"}
         if stop_event is not None and stop_event.is_set():
             return cancelled
-        self._refresh_selection_if_due()
+        monitor = isinstance(stop_event, MonitorRun)
+        self._refresh_selection_if_due(waiting=monitor and stop_event.active_round is None)
         context = self._selection_context
         if (not self._context_current(context, write=True) or
                 (task is not None and self._selection_key(task.xnm, task.xqm, '')[:2] != context['term'])):
@@ -1174,7 +1202,7 @@ class CourseManager:
             course_id,
             xnm=task.xnm if task else None,
             xqm=task.xqm if task else None,
-            kklxdm=kk, context=context,
+            kklxdm=kk, context=context, run=stop_event if monitor else None,
         )
         if not self._context_current(context, write=True):
             return {**cancelled, 'context_changed': True}
@@ -1187,7 +1215,7 @@ class CourseManager:
                 summary = {'session': '会话已过期，请重新登录',
                            'throttle': '请求过于频繁，已自动降速',
                            'network': '网络异常，正在重试'}.get(err, err)
-                return {"grabbed": False, "summary": summary, "log": summary}
+                return {"grabbed": False, "summary": summary, "log": summary, "read_error": True}
             return {"grabbed": False, "summary": "未获取到班级信息", "log": "班级列表为空"}
 
         if task and task.choices:
@@ -1274,7 +1302,7 @@ class CourseManager:
         cat = self.find_course_category(course_id, context=context)
         return (cat or {}).get('kklxdm') or None
 
-    def _fetch_class_list(self, course_id, xnm=None, xqm=None, kklxdm=None, use_cache=False, context=None):
+    def _fetch_class_list(self, course_id, xnm=None, xqm=None, kklxdm=None, use_cache=False, context=None, run=None):
         """拉取班级列表。传入 xnm/xqm 时用任务级学期，否则用 manager 级学期。
 
         只发 XK_CLASS_FIELDS 白名单：实测 44 字段（CLASS_LIST_DEFAULTS + context）
@@ -1305,6 +1333,14 @@ class CourseManager:
         data = {k: (ctx.get(k) or info.get(k, '') or ('0' if k == 'bklx_id' else ''))
                 for k in XK_CLASS_FIELDS}
         data["kch_id"] = course_id
+
+        def begin_read():
+            with self._task_lock:
+                if not self._eligible(course_id, run, context):
+                    return False
+                run.read_started = time.perf_counter()
+                return True
+
         ok, payload, err = self._xk_req(
             # 注意：kch_id 只能放在 POST body。实测 URL 里带 &kch_id= 会让班级列表
             # 退化为空数组（同一门课带参数 0 个班、不带 14 个班）。
@@ -1312,6 +1348,7 @@ class CourseManager:
             method="POST",
             expect_json=True,
             data=data,
+            before_send=begin_read if run is not None else None,
         )
         if not ok:
             # 限流/网络是瞬时失败，旧数据聊胜于无（前端标「缓存余量」）；

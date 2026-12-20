@@ -1,0 +1,119 @@
+import json
+import sys
+import threading
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import Mock, mock_open, patch
+
+from course_grabber import courses
+from tests.test_selection_term import prime_monitor
+
+
+class MonitorScheduleTests(unittest.TestCase):
+    def setUp(self):
+        self.clock = 100.0
+        self.session = SimpleNamespace(student_info={}, _req=Mock())
+        self.manager = courses.CourseManager(self.session)
+        for p in (patch.object(courses.time, 'perf_counter', lambda: self.clock),
+                  patch.object(courses.time, 'sleep', self.advance),
+                  patch.object(courses, '_xk_last', [0.0]),
+                  patch.object(self.manager, '_now', lambda: self.clock),
+                  patch.object(threading.Thread, 'start')):
+            p.start()
+            self.addCleanup(p.stop)
+        prime_monitor(self.manager)
+
+    def advance(self, seconds):
+        self.clock += seconds
+
+    def run_one_cycle(self, n=1, duration=0.12, interval=0.5):
+        for i in range(n):
+            cid = str(i)
+            self.manager.add_course(cid, kklxdm='10', interval=interval)
+            self.manager.start_task(cid)
+        run = self.manager._stop_events['0']
+        delays = []
+
+        def wait(seconds):
+            delays.append(seconds)
+            return len(delays) > 1
+
+        def fetch(*args, **kwargs):
+            self.advance(duration)
+            return json.dumps([{'jxb_id': 'J', 'jxbrl': 1, 'yxzrs': 1}])
+
+        if self.session._req.side_effect is None:
+            self.session._req.side_effect = fetch
+        with patch.object(run, 'wait', wait):
+            self.manager._watch_loop('0', run)
+        self.assertEqual(delays[0], 0)
+        return delays[1]
+
+    def test_queue_and_response_are_not_added_to_period(self):
+        courses._xk_last[0] = self.clock
+        self.assertAlmostEqual(self.run_one_cycle(), .38)
+        self.assertAlmostEqual(self.clock, 100.42)
+        self.session._req.assert_called_once()
+
+    def test_three_courses_share_read_budget(self):
+        self.assertAlmostEqual(self.run_one_cycle(n=3), .78)
+
+    def test_slow_response_skips_missed_ticks(self):
+        self.assertAlmostEqual(self.run_one_cycle(duration=1.2), .3)
+        self.session._req.assert_called_once()
+
+    def test_throttle_keeps_retry_backoff_and_poll_cooldown(self):
+        self.session._req.side_effect = lambda *a, **kw: '系统繁忙'
+        with patch.object(courses.random, 'uniform', return_value=0):
+            self.assertGreaterEqual(self.run_one_cycle(), 2)
+        self.assertEqual(self.session._req.call_count, 3)
+        self.assertAlmostEqual(self.clock, 103)
+
+    def test_read_spacing_leaves_both_permits_available(self):
+        permits = threading.BoundedSemaphore(2)
+        courses._xk_last[0] = self.clock
+
+        def during_wait(seconds):
+            with courses.xk_gate(urgent=True):
+                self.assertTrue(permits.acquire(blocking=False))
+                permits.release()
+            self.advance(seconds)
+
+        with patch.object(courses, '_xk_sem', permits), patch.object(courses.time, 'sleep', during_wait):
+            with courses.xk_gate():
+                self.assertAlmostEqual(self.clock, 100.3)
+
+    def test_waiting_refresh_is_shared_and_does_not_shorten_write_lifetime(self):
+        self.session.student_info['xklcmc'] = '第一阶段'
+        prime_monitor(self.manager)
+        for cid in ('C1', 'C2', 'C3'):
+            self.manager.add_course(cid, kklxdm='10')
+            self.manager.start_task(cid)
+        self.advance(.75)
+        with patch.object(self.manager, '_init_selection') as refresh:
+            for cid, ev in self.manager._stop_events.items():
+                self.manager._check_course(cid, ev)
+            refresh.assert_called_once_with(force=True)
+        self.session._req.assert_not_called()
+        context = self.manager._selection_context
+        self.advance(29)
+        self.assertTrue(self.manager._context_current(context, write=True))
+        self.advance(.25)
+        self.assertFalse(self.manager._context_current(context, write=True))
+
+    def test_api_interval_default_and_lower_bound(self):
+        sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'course_grabber'))
+        self.addCleanup(sys.path.pop, 0)
+        with patch('builtins.open', mock_open(read_data='offline-test-key')):
+            import app
+        client = app.app.test_client()
+        with patch.object(app, '_cm', return_value=(self.session, self.manager)):
+            for interval in (None, .499, .5, .75, 1.0, 2.0):
+                data = dict(course_id=str(interval), mode='any', kklxdm='10')
+                if interval is not None:
+                    data['interval'] = interval
+                result = client.post('/api/tasks/add', json=data).get_json()
+                self.assertEqual(result['ok'], interval != .499)
+                if result['ok']:
+                    self.assertEqual(self.manager.tasks[str(interval)].interval, interval or .5)
