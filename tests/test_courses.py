@@ -21,8 +21,18 @@ _cc.DISABLED = True     # 默认全局禁用；要测磁盘缓存的用例自行
 
 from courses import (
     SELECT_DEFAULTS, DROP_DEFAULTS, XK_MIN_INTERVAL, XK_MAX_RETRY,
-    CourseManager, CourseInfo, GrabTask, parse_weeks, xk_gate,
+    CourseManager as RawCourseManager, CourseInfo, GrabTask, parse_weeks, xk_gate,
 )
+
+from tests.test_selection_term import prime_context, inputs
+
+
+def CourseManager(session):
+    manager = RawCourseManager(session)
+    manager._categories = [{'kklxdm': session.student_info.get('kklxdm') or '01',
+                            'xkkz_id': session.student_info.get('xkkz_id') or 'round'}]
+    prime_context(manager)
+    return manager
 
 
 class FakeSession:
@@ -41,6 +51,12 @@ class FakeSession:
     def _req(self, path, method='GET', data=None, expect_json=False):
         recorded = {'path': path, 'method': method, 'data': dict(data or {})}
         self.calls.append(recorded)
+        if 'cxZzxkYzbIndex' in path:
+            block = self.student_info.get('kklxdm') or '01'
+            return inputs(xkxnm='2026', xkxqm='3', iskxk='1') + f'<a role="tab" onclick="queryCourse(this,\'{block}\',\'round\')">课程</a>'
+        if 'cxZzxkYzbDisplay' in path:
+            return inputs(xkxnm='2026', xkxqm='3', rwlx=self.student_info.get('rwlx') or '2',
+                          xklc=self.student_info.get('xklc') or '1', isinxksj='1')
         text = '{"flag":"-1","msg":"unknown"}'
         if 'xkBcZyZzxkYzb.html' in path:
             text = '{"flag":"1"}'
@@ -92,8 +108,8 @@ class CourseManagerTaskTests(unittest.TestCase):
 
     def test_task_has_independent_xnm_xqm_defaults(self):
         task = GrabTask('task_1', CourseInfo('C1'))
-        self.assertEqual(task.xnm, '2026')
-        self.assertEqual(task.xqm, '3')
+        self.assertEqual(task.xnm, '')
+        self.assertEqual(task.xqm, '')
 
     def test_add_course_does_not_mutate_manager_xnm_xqm(self):
         sess = FakeSession({'njdm_id': '1', 'zyh_id': '2', 'kklxdm': '10'})
@@ -124,6 +140,7 @@ class CourseManagerTaskTests(unittest.TestCase):
                 sess = FakeSession({})
                 mgr = CourseManager(sess)
                 mgr._categories = [{'kklxdm': '10', 'xkkz_id': 'round'}]
+                prime_context(mgr)
                 mgr.add_course('C1', target_jxb_id=target, kklxdm='10')
                 mgr._fetch_class_list = lambda *args, **kwargs: {
                     'classes': [{'jxb_id': cid, 'remaining': 0 if cid == full else 1,
@@ -145,7 +162,7 @@ class CourseManagerTaskTests(unittest.TestCase):
 
         seen = []
 
-        def fake_fetch(course_id, xnm=None, xqm=None):
+        def fake_fetch(course_id, xnm=None, xqm=None, **kwargs):
             seen.append((course_id, xnm, xqm))
             return {
                 'classes': [{
@@ -164,20 +181,19 @@ class CourseManagerTaskTests(unittest.TestCase):
         mgr._fetch_class_list = fake_fetch
 
         mgr._check_course('C1')
-        mgr._check_course('C2')
+        blocked = mgr._check_course('C2')
+        self.assertFalse(blocked['grabbed'])
 
         # 查询与提交必须用同一个 task 级学期（此前查询走 manager 级默认值）
         self.assertEqual(seen[0][1:], ('2026', '3'))
-        self.assertEqual(seen[1][1:], ('2027', '12'))
+        self.assertEqual(len(seen), 1, '其他学期任务不得使用当前上下文查询')
 
         # 断言「提交」请求，而不是按 calls 下标硬取 —— 板块解析会先在
         # add_course 阶段发一次选课首页请求，索引会漂移。
         submits = [c for c in sess.calls if 'xkBcZyZzxkYzb.html' in c['path']]
-        self.assertEqual(len(submits), 2, '每次检查应恰好提交一次')
+        self.assertEqual(len(submits), 1, '只有当前学期任务可以提交')
         self.assertEqual(submits[0]['data']['xkxnm'], '2026')
         self.assertEqual(submits[0]['data']['xkxqm'], '3')
-        self.assertEqual(submits[1]['data']['xkxnm'], '2027')
-        self.assertEqual(submits[1]['data']['xkxqm'], '12')
 
     def test_submit_select_sends_paired_kklxdm_and_xkkz_id(self):
         """提交必须带配对的 kklxdm + xkkz_id。
@@ -192,6 +208,7 @@ class CourseManagerTaskTests(unittest.TestCase):
             {'kklxdm': '01', 'xkkz_id': 'XKZ_01', 'name': '主修课程'},
             {'kklxdm': '10', 'xkkz_id': 'XKZ_10', 'name': '通识选修课'},
         ]
+        prime_context(mgr)
         cls = {'jxb_id': 'JB1'}
 
         mgr._submit_select('C1', cls, '2026', '3', kklxdm='10')
@@ -206,6 +223,7 @@ class CourseManagerTaskTests(unittest.TestCase):
         sess = FakeSession({'njdm_id': '1', 'zyh_id': '2'})
         mgr = CourseManager(sess)
         mgr._categories = [{'kklxdm': '01', 'xkkz_id': 'X', 'name': '主修'}]
+        prime_context(mgr)
 
         original = sess._req
 
@@ -256,6 +274,7 @@ class CourseManagerTaskTests(unittest.TestCase):
         sess = FakeSession({'njdm_id': '1', 'zyh_id': '2', 'kklxdm': '10'})
         sess.chosen_fixture = self.chosen_fixture
         mgr = CourseManager(sess)
+        prime_context(mgr, ('2025', '12'))
         result = mgr.get_selected_courses('2025', '12')
 
         self.assertEqual(result['total'], 1)
@@ -344,6 +363,7 @@ class CourseManagerTaskTests(unittest.TestCase):
             {'course_id': '101247', 'name': '概率统计A', 'credit': '3.0',
              'class_id': 'J3', 'class_name': 'c', 'selected': '80'},
         ]
+        prime_context(mgr)
         grouped = mgr._group_by_course(rows)
         self.assertEqual(len(grouped), 2)
         self.assertEqual(grouped[0]['course_id'], '101177')
@@ -356,7 +376,7 @@ class CourseManagerTaskTests(unittest.TestCase):
         """补齐时取「余量最多的班」作为课程汇总，并透出全部班级。"""
         sess = FakeSession({'njdm_id': '1', 'zyh_id': '2', 'kklxdm': '01'})
         mgr = CourseManager(sess)
-        mgr._fetch_class_list = lambda cid, xnm=None, xqm=None, use_cache=False, kklxdm=None: {'classes': [
+        mgr._fetch_class_list = lambda cid, xnm=None, xqm=None, use_cache=False, kklxdm=None, context=None: {'classes': [
             {'jxb_id': 'J1', 'teacher': 'A', 'time': 't1', 'location': 'L1',
              'capacity': '100', 'selected': '99', 'remaining': 1, 'is_full': False,
              'extra': {}},
@@ -376,7 +396,7 @@ class CourseManagerTaskTests(unittest.TestCase):
         sess = FakeSession({'njdm_id': '1', 'zyh_id': '2', 'kklxdm': '01'})
         mgr = CourseManager(sess)
 
-        def fake(cid, xnm=None, xqm=None, use_cache=False, kklxdm=None):
+        def fake(cid, xnm=None, xqm=None, use_cache=False, kklxdm=None, context=None):
             if cid == 'BAD':
                 raise RuntimeError('boom')
             return {'classes': [{'jxb_id': 'J', 'teacher': 'T', 'time': '', 'location': '',
@@ -534,12 +554,11 @@ class XkUrlGnmkdmTests(unittest.TestCase):
         self.assertEqual(_xk_url('/a/b.html?x=1'), f'/a/b.html?x=1&gnmkdm={GNMKDM}')
 
     def test_select_url_carries_gnmkdm(self):
-        from courses import CourseManager
         mgr = CourseManager(FakeSession({}))
         self.assertIn('gnmkdm=', mgr._select_url)
 
     def test_class_list_request_carries_gnmkdm(self):
-        from courses import CourseManager, XK_CLASS_FIELDS
+        from courses import XK_CLASS_FIELDS
         sess = FakeSession({'njdm_id': '1', 'zyh_id': '2', 'kklxdm': '01'})
         sess.calls = []
         mgr = CourseManager(sess)
@@ -557,13 +576,13 @@ class ContextFieldsKklxdmTests(unittest.TestCase):
     """
 
     def _mgr_with_categories(self):
-        from courses import CourseManager
         sess = FakeSession({'njdm_id': '1', 'zyh_id': '2'})
         mgr = CourseManager(sess)
         mgr._categories = [
             {'kklxdm': '01', 'xkkz_id': 'KZ01', 'name': '主修课程'},
             {'kklxdm': '10', 'xkkz_id': 'KZ10', 'name': '通识选修课'},
         ]
+        prime_context(mgr)
         return mgr
 
     def test_explicit_kklxdm_overrides_default(self):
@@ -598,7 +617,6 @@ class DropCourseResultTests(unittest.TestCase):
     """
 
     def _mgr(self, drop_text):
-        from courses import CourseManager
         sess = FakeSession({'njdm_id': '1', 'zyh_id': '2', 'kklxdm': '01'})
         sess.drop_text = drop_text
         return CourseManager(sess)
@@ -722,6 +740,7 @@ class BlockCachePaginationTests(unittest.TestCase):
             {'kklxdm': '10', 'xkkz_id': 'KZ10', 'name': '通识'},
             {'kklxdm': '05', 'xkkz_id': 'KZ05', 'name': '体育'},
         ]
+        prime_context(mgr)
         # 假首页没有 tab：预置已初始化，防止 _init_selection 重置 _categories
         mgr._initialized = True
         r = mgr.search_courses(category_kklxdm='', distinct=True, enrich=False)

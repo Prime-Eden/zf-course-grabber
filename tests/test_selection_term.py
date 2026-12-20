@@ -1,0 +1,275 @@
+import json
+import threading
+import sys
+import unittest
+from types import SimpleNamespace
+from unittest.mock import Mock, patch, mock_open
+from pathlib import Path
+
+from course_grabber import courses
+
+
+def inputs(**fields):
+    return ''.join(f'<input type="hidden" name="{key}" value="{value}">' for key, value in fields.items())
+
+
+def prime_context(manager, term=('2026', '3')):
+    """Give legacy request-policy fixtures explicit fresh selection evidence, without IO."""
+    if manager.session is None:
+        manager.session = SimpleNamespace(student_info={})
+    fields = manager.session.student_info
+    categories = manager._categories or [{'kklxdm': '10', 'xkkz_id': 'round'}]
+    index = inputs(xkxnm=term[0], xkxqm=term[1], iskxk='1')
+    for cat in categories:
+        index += f'<a role="tab" onclick="queryCourse(this,\'{cat["kklxdm"]}\',\'{cat.get("xkkz_id", "round")}\')">课程</a>'
+    head = inputs(**{**fields, 'xkxnm': term[0], 'xkxqm': term[1], 'rwlx': fields.get('rwlx') or '2',
+                     'xklc': fields.get('xklc') or '1', 'isinxksj': '1'})
+    with patch.object(manager, '_xk_req', side_effect=[(True, index, ''), (True, head, '')]):
+        manager._init_selection(force=True)
+
+
+class SelectionTermTests(unittest.TestCase):
+    def setUp(self):
+        self.index = inputs(xkxnm='2030', xkxqm='1', iskxk='1') + (
+            '<a role="tab" onclick="queryCourse(this,\'10\',\'K30\',\'2025\',\'12\')">课程</a>')
+        self.head = inputs(xkxnm='2030', xkxqm='3', rwlx='1', xklc='2', isinxksj='1')
+        self.calls = []
+        self.manager = courses.CourseManager(SimpleNamespace(student_info={}, _req=self.request))
+        self.cache = SimpleNamespace(get_block=Mock(return_value=(None, None)), save_block=Mock())
+        cache_patch = patch.dict(sys.modules, {'course_cache': self.cache})
+        cache_patch.start()
+        self.addCleanup(cache_patch.stop)
+        gate = patch.object(courses, 'xk_gate')
+        gate.start()
+        self.addCleanup(gate.stop)
+
+    def request(self, path, method='POST', data=None, expect_json=False):
+        self.calls.append((path, dict(data or {})))
+        if courses.XK_INDEX in path:
+            return self.index
+        if courses.XK_HEAD in path:
+            if isinstance(self.head, Exception):
+                raise self.head
+            return self.head
+        if 'ChoosedDisplay' in path:
+            return []
+        if courses.XK_CLASSES in path:
+            return json.dumps([])
+        return {'tmpList': []} if expect_json else '{"flag":"1"}'
+
+    def test_fresh_fields_override_stale_tab_and_sync_never_writes(self):
+        self.manager._init_selection(force=True)
+        self.assertEqual((self.manager.xnm, self.manager.xqm), ('2030', '3'))
+        self.manager.get_selected_courses()
+        self.manager.search_courses(refresh=True)
+        self.assertFalse(any('xkBc' in path or 'tuikBc' in path for path, _ in self.calls))
+        for path, data in self.calls:
+            if 'ChoosedDisplay' in path or courses.XK_DISPLAY in path:
+                self.assertEqual((data['xkxnm'], data['xkxqm']), ('2030', '3'))
+
+    def test_partial_evidence_requires_generation_bound_confirmation(self):
+        self.head = inputs(xkxnm='2030', rwlx='1', xklc='2', isinxksj='1')
+        self.manager._init_selection(force=True)
+        self.assertFalse(self.manager.xnm)
+        self.assertTrue(self.manager.confirm_term('2030', '1')[0])
+        self.assertEqual((self.manager.xnm, self.manager.xqm), ('2030', '3'))
+        self.assertEqual(self.manager.get_status()['term']['source'], 'manual')
+
+    def test_failed_refresh_cannot_use_old_rounds_for_write(self):
+        self.manager._init_selection(force=True)
+        self.head = TimeoutError()
+        self.manager._init_selection(force=True)
+        before = len(self.calls)
+        result = self.manager._submit_select('C1', {'jxb_id': 'J1'})
+        self.assertNotEqual(result.get('flag'), '1')
+        self.assertEqual(len(self.calls), before)
+
+    def join(self, thread):
+        thread.join(3)
+        self.assertFalse(thread.is_alive())
+
+    def test_no_default_term_and_conflicting_evidence_cannot_write(self):
+        self.assertEqual((self.manager.xnm, self.manager.xqm), ('', ''))
+        self.head = inputs(xkxnm='2029', xkxqm='12', rwlx='1', xklc='2')
+        self.manager._init_selection(force=True)
+        self.assertEqual(self.manager.get_status()['term']['source'], 'confirmation_required')
+        self.assertNotEqual(self.manager._submit_select('C1', {})['flag'], '1')
+        self.assertFalse(any('xkBc' in path for path, _ in self.calls))
+
+    def test_gate_switch_cancels_only_unsent_record(self):
+        self.manager._init_selection(force=True)
+        with patch.object(courses, 'xk_gate') as gate:
+            gate.return_value.__enter__.side_effect = lambda: prime_context(self.manager, ('2031', '12'))
+            result = self.manager._submit_select('C1', {'jxb_id': 'J1'})
+        self.assertEqual(result['err'], 'cancelled')
+        self.assertEqual(self.manager.get_status()['writes'], [])
+        self.assertFalse(any('xkBc' in path for path, _ in self.calls))
+
+    def test_committed_write_keeps_unknown_after_switch_and_uses_snapshot(self):
+        self.manager._init_selection(force=True)
+        def lose_receipt(path, **kwargs):
+            self.calls.append((path, dict(kwargs['data'])))
+            prime_context(self.manager, ('2031', '12'))
+            raise TimeoutError()
+        self.manager.session._req = lose_receipt
+        result = self.manager._submit_select('C1', {'jxb_id': 'J1'})
+        self.assertTrue(result['outcome_unknown'])
+        record = self.manager.get_status()['writes'][0]
+        self.assertEqual((record['xnm'], record['xqm'], record['state']), ('2030', '3', 'unknown'))
+        data = self.calls[-1][1]
+        self.assertEqual((data['xkxnm'], data['xkxqm'], data['xklc'], data['xkkz_id']), ('2030', '3', '2', 'K30'))
+
+    def test_drop_gate_switch_is_unsent_but_committed_drop_unknown_is_retained(self):
+        self.manager._init_selection(force=True)
+        with patch.object(courses, 'xk_gate') as gate:
+            gate.return_value.__enter__.side_effect = lambda: prime_context(self.manager, ('2031', '12'))
+            self.assertEqual(self.manager.drop_course('J1', 'C1')['err'], 'cancelled')
+        self.assertEqual(self.manager.get_status()['writes'], [])
+        def lose_receipt(path, **kwargs):
+            prime_context(self.manager, ('2032', '3'))
+            raise TimeoutError()
+        self.manager.session._req = lose_receipt
+        self.assertTrue(self.manager.drop_course('J1', 'C1')['outcome_unknown'])
+        record = self.manager.get_status()['writes'][0]
+        self.assertEqual((record['operation'], record['xnm'], record['state']), ('drop', '2031', 'unknown'))
+
+    def test_manual_confirmation_survives_late_refresh(self):
+        entered, release = threading.Event(), threading.Event()
+        old = None
+        def request(path, **kwargs):
+            if courses.XK_INDEX in path:
+                return self.index
+            if courses.XK_HEAD in path:
+                if threading.current_thread() is old:
+                    entered.set()
+                    if not release.wait(3):
+                        raise AssertionError('old refresh not released')
+                    return inputs(xkxnm='2030', xkxqm='3', rwlx='1', xklc='1')
+                return inputs(xkxnm='2030', rwlx='1', xklc='2', isinxksj='1')
+            raise AssertionError(path)
+        self.manager.session._req = request
+        old = threading.Thread(target=self.manager._init_selection, kwargs={'force': True})
+        old.start()
+        try:
+            self.assertTrue(entered.wait(3))
+            self.manager._init_selection(force=True)
+            self.assertTrue(self.manager.confirm_term('2030', '3')[0])
+            context = self.manager._selection_context
+        finally:
+            release.set()
+            self.join(old)
+        self.assertIs(self.manager._selection_context, context)
+        self.assertEqual((context['source'], context['fields']['xklc']), ('manual', '2'))
+
+    def test_same_term_old_block_result_cannot_replace_current_cache(self):
+        self.manager._init_selection(force=True)
+        old_context = self.manager._selection_context
+        entered, release = threading.Event(), threading.Event()
+        old_rows = [{'course_id': 'OLD', 'class_id': 'OLD'}]
+        new_rows = [{'course_id': 'NEW', 'class_id': 'NEW'}]
+        def fetch(block, context):
+            if context is old_context:
+                entered.set()
+                if not release.wait(3):
+                    raise AssertionError('old block not released')
+                return old_rows, ''
+            return new_rows, ''
+        with patch.object(self.manager, '_fetch_block_rows', side_effect=fetch):
+            old = threading.Thread(target=self.manager._get_block_rows, args=('10',), kwargs={'force': True, 'context': old_context})
+            old.start()
+            try:
+                self.assertTrue(entered.wait(3))
+                self.manager._init_selection(force=True)
+            finally:
+                release.set()
+                self.join(old)
+            self.assertEqual(self.manager._get_block_rows('10', force=True)[0], new_rows)
+        self.cache.save_block.assert_called_once_with('2030', '3', '10', new_rows)
+        self.assertNotIn('OLD', str(self.manager._block_cache))
+
+    def test_switch_stops_old_task_without_migration_and_rejects_old_term_write(self):
+        self.manager._init_selection(force=True)
+        self.manager.add_course('C1', kklxdm='10')
+        old_task = self.manager.tasks['C1']
+        event = threading.Event()
+        self.manager._stop_events['C1'] = event
+        old_task.status = courses.TaskStatus.RUNNING
+        prime_context(self.manager, ('2031', '12'))
+        self.assertTrue(event.is_set())
+        self.assertEqual((old_task.xnm, old_task.xqm), ('2030', '3'))
+        self.manager.start_task('C1')
+        self.assertFalse(self.manager._threads)
+        self.assertEqual(self.manager._submit_select('C1', {}, '2030', '3')['err'], 'cancelled')
+
+    def test_mutating_student_info_cannot_change_request_snapshot(self):
+        self.manager._init_selection(force=True)
+        self.manager.session.student_info.update(xkxnm='2099', xkxqm='12', xklc='wrong', xkkz_id='wrong')
+        result = self.manager._submit_select('C1', {'jxb_id': 'J1'})
+        self.assertEqual(result['flag'], '1')
+        self.assertEqual((self.calls[-1][1]['xkxnm'], self.calls[-1][1]['xklc']), ('2030', '2'))
+
+    def test_confirmation_cannot_override_unambiguous_entry_term_or_round_authority(self):
+        self.manager._init_selection(force=True)
+        self.assertFalse(self.manager.confirm_term('2031', '12')[0])
+        self.head = inputs(xkxnm='2030', rwlx='', xklc='')
+        self.manager._init_selection(force=True)
+        self.assertTrue(self.manager.confirm_term('2030', '3')[0])
+        self.assertNotEqual(self.manager._submit_select('C1', {})['flag'], '1')
+        self.assertFalse(any('xkBc' in path for path, _ in self.calls))
+
+    def test_runtime_refresh_failure_retracts_old_write_authority(self):
+        self.manager._init_selection(force=True)
+        self.manager.add_course('C1', kklxdm='10')
+        previous = self.manager._last_selection_refresh
+        self.head = TimeoutError()
+        with patch.object(self.manager, '_now', return_value=previous + 31), patch.object(courses.time, 'sleep'):
+            result = self.manager._check_course('C1')
+        self.assertFalse(result['grabbed'])
+        self.assertFalse(self.manager.get_status()['term']['ready'])
+        self.assertFalse(any('xkBc' in path for path, _ in self.calls))
+
+    def test_dropping_new_term_cannot_clear_old_success_record(self):
+        self.manager._init_selection(force=True)
+        selected = self.manager._submit_select('C1', {'jxb_id': 'J1'})
+        prime_context(self.manager, ('2031', '12'))
+        self.manager.session._req = Mock(return_value='1')
+        self.assertTrue(self.manager.drop_course('J1', 'C1')['ok'])
+        record = self.manager.get_status()['writes'][0]
+        self.assertEqual((record['write_id'], record['xnm'], record['state']),
+                         (selected['write_id'], '2030', 'success'))
+
+    def test_routes_reject_old_page_generation_without_writing(self):
+        self.manager._init_selection(force=True)
+        previous = self.manager._selection_context['generation']
+        self.manager._init_selection(force=True)
+        sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'course_grabber'))
+        self.addCleanup(sys.path.pop, 0)
+        with patch('builtins.open', mock_open(read_data='offline-test-key')):
+            import app as app_module
+        client = app_module.app.test_client()
+        payload = {'course_id': 'C1', 'jxb_id': 'J1', 'jxb_ids': 'J1',
+                   'xnm': '2030', 'xqm': '3', 'generation': previous}
+        before = len(self.calls)
+        with patch.object(app_module, '_cm', return_value=(SimpleNamespace(), self.manager)):
+            for endpoint in ('/api/tasks/add', '/api/course/select', '/api/course/drop'):
+                self.assertFalse(client.post(endpoint, json=payload).get_json()['ok'])
+        self.assertFalse(self.manager.tasks)
+        self.assertEqual(len(self.calls), before)
+
+    def test_late_success_after_same_term_refresh_only_settles_ledger(self):
+        self.manager._init_selection(force=True)
+        self.manager.add_course('C1', kklxdm='10')
+        self.manager._fetch_class_list = Mock(return_value={
+            'classes': [{'jxb_id': 'J1', 'remaining': 1, 'is_full': False}]})
+        def send(path, **kwargs):
+            prime_context(self.manager, ('2030', '3'))
+            return '{"flag":"1"}'
+        self.manager.session._req = send
+        result = self.manager._check_course('C1')
+        self.assertTrue(result['context_changed'])
+        self.assertEqual(self.manager.get_status()['writes'][0]['state'], 'success')
+        self.assertIsNone(self.manager.last_global_result)
+
+
+if __name__ == '__main__':
+    unittest.main()

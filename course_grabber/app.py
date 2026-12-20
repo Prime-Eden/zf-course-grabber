@@ -82,6 +82,16 @@ def _cm():
         return sessions[sid]
     return None, None
 
+def _selection_context(cm, data):
+    context = cm._read_context()
+    if data.get('generation') is not None and str(data['generation']) != str(context['generation']):
+        raise ValueError('选课上下文已刷新，请重新查询后操作')
+    if data.get('xnm') or data.get('xqm'):
+        term = cm._selection_key(data.get('xnm'), data.get('xqm'), '')[:2]
+        if term != context['term']:
+            raise ValueError('目标学期已变化，请重新查询后操作')
+    return context
+
 @app.route('/')
 def index():
     return render_template('index.html')
@@ -224,10 +234,19 @@ def api_selected():
     d = request.json or {}
     try:
         # 学期以 manager 为准，消除各处硬编码默认值不一致
-        result = cm.get_selected_courses(d.get('xnm') or cm.xnm, d.get('xqm') or cm.xqm)
+        result = cm.get_selected_courses(d.get('xnm'), d.get('xqm'))
         return jsonify({'ok': True, **result})
     except Exception as e:
         return jsonify({'ok': False, 'error': str(e)})
+
+@app.route('/api/selection/term', methods=['POST'])
+def api_selection_term():
+    _, cm = _cm()
+    if not cm:
+        return jsonify({'ok': False, 'error': 'Not logged in'})
+    d = request.get_json(silent=True) or {}
+    ok, message = cm.confirm_term(d.get('xnm'), d.get('xqm'))
+    return jsonify({'ok': ok, 'message': message, 'term': cm.get_status()['term']})
 
 @app.route('/api/search', methods=['POST'])
 def api_search():
@@ -241,24 +260,32 @@ def api_search():
     # 前端可传 enrich=False 换取更快返回（仅课程名/学分）。
     # 分页为自研（教务不回真实总数，见 courses.search_courses）：
     # page/page_size 本地切片，refresh=1 跳过块缓存强制刷新。
-    return jsonify({'ok': True, **cm.search_courses(
-        keyword=d.get('keyword', ''),
-        category_kklxdm=d.get('kklxdm', ''),
-        page=d.get('page', 1),
-        # ⚠️ 不能用 `or None`：page_size=0（一次取全交给前端本地翻页）会被 0 吞成
-        # None 从而退化为默认分页 —— 2026-09-14 实测踩过这个坑
-        page_size=(d['page_size'] if d.get('page_size') is not None else None),
-        refresh=bool(d.get('refresh', False)),
-        distinct=bool(d.get('distinct', True)),
-        enrich=bool(d.get('enrich', True)),
-    )})
+    try:
+        return jsonify({'ok': True, **cm.search_courses(
+            keyword=d.get('keyword', ''),
+            category_kklxdm=d.get('kklxdm', ''),
+            page=d.get('page', 1),
+            # ⚠️ 不能用 `or None`：page_size=0（一次取全交给前端本地翻页）会被 0 吞成
+            # None 从而退化为默认分页 —— 2026-09-14 实测踩过这个坑
+            page_size=(d['page_size'] if d.get('page_size') is not None else None),
+            refresh=bool(d.get('refresh', False)),
+            distinct=bool(d.get('distinct', True)),
+            enrich=bool(d.get('enrich', True)),
+        )})
+    except ValueError as exc:
+        return jsonify({'ok': False, 'error': str(exc)})
 
 @app.route('/api/course/<cid>', methods=['GET'])
 def api_course_detail(cid):
     _, cm = _cm()
     if not cm:
         return jsonify({'ok': False, 'error': 'Not logged in'})
-    return jsonify({'ok': True, **cm.get_course_detail(cid)})
+    try:
+        context = _selection_context(cm, request.args)
+        return jsonify({'ok': True, 'generation': context['generation'],
+                        **cm.get_course_detail(cid, context=context)})
+    except ValueError as exc:
+        return jsonify({'ok': False, 'error': str(exc)})
 
 @app.route('/api/courses/enrich', methods=['POST'])
 def api_courses_enrich():
@@ -274,13 +301,15 @@ def api_courses_enrich():
     if not isinstance(ids, list):
         return jsonify({'ok': False, 'error': 'course_ids must be a list'})
     try:
+        context = _selection_context(cm, d)
         return jsonify({'ok': True,
+                        'generation': context['generation'],
                         'detail': cm.enrich_courses(
                             ids,
                             max_courses=d.get('max_courses'),
                             # 前端传 {course_id: kklxdm}：非默认板块（如通识课 10）
                             # 必须带自己的板块码，否则查不到班级 → 「余量待查」
-                            kklxdm_map=d.get('kklxdm_map') or None)})
+                            kklxdm_map=d.get('kklxdm_map') or None, context=context)})
     except Exception as e:
         return jsonify({'ok': False, 'error': str(e)})
 
@@ -292,11 +321,15 @@ def api_cache_export():
         return jsonify({'ok': False, 'error': 'Not logged in'})
     import time as _t
     import course_cache
-    blocks = course_cache.raw_dump(cm.xnm, cm.xqm)
+    try:
+        xnm, xqm = cm._read_context()['term']
+    except ValueError as exc:
+        return jsonify({'ok': False, 'error': str(exc)})
+    blocks = course_cache.raw_dump(xnm, xqm)
     return jsonify({
         'ok': True,
         'version': 1,
-        'term': '%s-%s' % (cm.xnm, cm.xqm),
+        'term': '%s-%s' % (xnm, xqm),
         'exported_at': _t.strftime('%Y-%m-%d %H:%M:%S'),
         'count': sum(len(v.get('rows') or []) for v in blocks.values()),
         'blocks': blocks,
@@ -331,6 +364,10 @@ def api_task_add():
     if not cm:
         return jsonify({'ok': False, 'error': 'Not logged in'})
     d = request.json
+    try:
+        _selection_context(cm, d)
+    except ValueError as exc:
+        return jsonify({'ok': False, 'message': str(exc)})
     # kklxdm：课程所属板块。提交时 xkkz_id 必须与 kklxdm 严格配对
     # （见 CourseManager._submit_select），前端把当前激活的板块传进来可
     # 省掉一次反查，并避免非主修板块的课提交失败。
@@ -364,17 +401,21 @@ def api_course_select():
     if not course_id or not jxb_id:
         return jsonify({'ok': False, 'error': 'Missing course_id or jxb_id'})
     cm._init_selection()
+    try:
+        context = _selection_context(cm, d)
+    except ValueError as exc:
+        return jsonify({'ok': False, 'error': str(exc)})
     # kklxdm 影响两件事：班级列表按板块鉴权、提交时 xkkz_id 必须与它配对。
     # 不传会让非 01 板块的课程查不到班级 / 提交被拒（B4，2026-09-11 实测）。
-    kk = d.get('kklxdm') or cm._category_code(course_id)
-    classes = cm.get_course_detail(course_id, kklxdm=kk).get('classes', [])
+    kk = d.get('kklxdm') or cm._category_code(course_id, context)
+    classes = cm.get_course_detail(course_id, kklxdm=kk, context=context).get('classes', [])
     target = next((c for c in classes if c.get('jxb_id') == jxb_id), None)
     if not target:
         return jsonify({'ok': False, 'error': 'Class not found'})
     # 此前未传学期，恒用默认 2025/12，与监控路径（task 级学期）不一致
     result = cm._submit_select(course_id, target,
-                               d.get('xnm') or cm.xnm, d.get('xqm') or cm.xqm,
-                               kklxdm=kk)
+                               d.get('xnm') or context['term'][0], d.get('xqm') or context['term'][1],
+                               kklxdm=kk, context=context)
     flag = result.get('flag') if isinstance(result, dict) else result
     if flag == '1' or flag == 1:
         # 选课成功 = 余量已变，清掉该课班级缓存，否则 30s 内详情还显示旧余量
@@ -391,8 +432,12 @@ def api_course_drop():
     course_id = d.get('course_id')
     # 退课同样按板块鉴权：不传 kklxdm 会回落到默认板块，非通识课退课会失败。
     # 前端未指定时用已选列表里的板块码反查（_category_code 走负缓存，开销可忽略）。
-    kk = d.get('kklxdm') or cm._category_code(course_id)
-    result = cm.drop_course(d.get('jxb_ids'), course_id, kklxdm=kk)
+    try:
+        context = _selection_context(cm, d)
+    except ValueError as exc:
+        return jsonify({'ok': False, 'message': str(exc)})
+    kk = d.get('kklxdm') or cm._category_code(course_id, context)
+    result = cm.drop_course(d.get('jxb_ids'), course_id, kklxdm=kk, context=context)
     return jsonify({'ok': result.get('ok'), 'message': result.get('msg'), 'result': result.get('raw')})
 
 @app.route('/api/grab/accept-risk', methods=['POST'])
@@ -444,6 +489,7 @@ def api_status():
         'status': snapshot['status'],
         'tasks': snapshot['tasks'],
         'writes': snapshot['writes'],
+        'term': snapshot['term'],
         'categories': snapshot['categories'],
         'heartbeat': jw._heartbeat_running,
         'risk_accepted': cm.risk_accepted,

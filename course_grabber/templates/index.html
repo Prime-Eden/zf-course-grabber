@@ -447,6 +447,8 @@ input[type=checkbox],input[type=radio]{accent-color:var(--brand)}
 
 <button class="btn btn-pri" onclick="doSearch()" style="padding:4px 10px;font-size:12px">检索</button>
 
+<button class="btn" onclick="doSearch(1,true)" style="padding:4px 10px;font-size:12px">同步列表</button>
+
 <button class="btn" onclick="exportCache()" title="把已抓取的选课列表导出为本地 JSON（留档 / 换机导入）" style="padding:4px 10px;font-size:12px">导出缓存</button>
 
 <button class="btn" onclick="importCache()" title="导入此前导出的选课列表 JSON（按板块合并，较新者优先）" style="padding:4px 10px;font-size:12px">导入缓存</button>
@@ -628,7 +630,7 @@ async function explainFailure(prefix){
    免密恢复磁盘 cookie——输错5次密码会触发官网验证码，能不重登就不重登。 */
 async function tryRestoreSession(){
   const h=await getHealth(true);
-  if(h.ok){loggedIn=true;await showMain();return true}
+  if(h.logged_in){loggedIn=true;await showMain();return true}
   try{
     const r=await fetch('/api/login/restore',{method:'POST'});
     const d=await r.json();
@@ -638,7 +640,25 @@ async function tryRestoreSession(){
 }
 
 /* 状态条：把选课轮次/时段/异常原因显式展示，避免"数据不实时却看不出来" */
+let selectionTermKey='', searchSequence=0;
+function acceptSelectionTerm(term){
+  if(!term)return;
+  const key=[term.xnm,term.xqm,term.generation].join('|');
+  if(key!==selectionTermKey){selectionTermKey=key;searchSequence++;enrichToken++;pageCache={};lastSearchData=null;xkEvents=[];xkLoaded=false;}
+}
+function selectionPayload(){
+  if(!lastSearchData||!lastSearchData.term)throw new Error('请先查询当前目标学期课程');
+  return {...lastSearchData.term,generation:lastSearchData.generation};
+}
+async function confirmSelectionTerm(){
+  const xnm=prompt('确认选课目标学年（四位起始年）：');if(xnm===null)return;
+  const xqm=prompt('确认目标学期（1 或 2）：');if(xqm===null)return;
+  const r=await fetch('/api/selection/term',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({xnm,xqm})});
+  const d=await r.json();alert(d.message||'确认失败');if(!d.ok)return;
+  healthCache={ts:0,data:null};const h=await getHealth(false);renderHealthStrip(h);categories=h.categories||[];renderCatTabs();doSearch();
+}
 function renderHealthStrip(h){
+  if(h)acceptSelectionTerm(h.term);
   const el=document.getElementById('healthStrip');
   if(!el)return;
   if(!h){el.classList.add('hidden');return}
@@ -647,12 +667,14 @@ function renderHealthStrip(h){
   else if(h.round&&h.round.fallback_used){cls='hs-warn';}
   const r=h.round||{};
   const extra=[];
+  if(h.term)extra.push('目标 '+esc(h.term.xnm||'待确认')+' / '+esc(h.term.xqm||'待确认')+' · '+esc(h.term.source||''));
   if(r.rwlx)extra.push('rwlx='+esc(r.rwlx));
   if(r.xklc)extra.push('xklc='+esc(r.xklc));
   if(r.isinxksj)extra.push('isinxksj='+esc(r.isinxksj));
   el.className='health-strip '+cls;
   el.innerHTML='<span>'+esc(txt)+'</span>'+
     (extra.length?'<span class="hs-meta">'+extra.join(' · ')+'</span>':'')+
+    '<button class="hs-refresh" onclick="confirmSelectionTerm()">确认目标学期</button>'+
     '<button class="hs-refresh" onclick="refreshAll()">刷新状态</button>';
   el.classList.remove('hidden');
 }
@@ -704,13 +726,13 @@ function setCat(k){activeKklxdm=k;renderCatTabs();document.getElementById('catLa
    列表阶段走后端块缓存（5 分钟），余量由 enrichCurrentPage() 异步补 ——
    翻页不再等 10 门课的班级查询，秒开。 */
 let pageCache={};   // {板块|每页数|页号[|关键词]: 搜索结果} 翻回已看过的页直接渲染
-function pageKey(page){return activeKklxdm+'|'+searchPageSize+'|'+page}
+function pageKey(page){return selectionTermKey+'|'+activeKklxdm+'|'+searchPageSize+'|'+page}
 
-async function doSearch(page,refresh){searchPage=page||1;const kw=document.getElementById('searchKw').value.trim();const c=document.getElementById('searchRes');
+async function doSearch(page,refresh){const sequence=++searchSequence;searchPage=page||1;const kw=document.getElementById('searchKw').value.trim();const c=document.getElementById('searchRes');
   c.innerHTML='<div class="empty">查询中…</div>';try{
   // page_size:0 => 后端一次返回**全部**课程；此后翻页走本地切片（goPage），零请求。
   // 2026-09-14：原实现每次翻页都发请求，块缓存一过期就要重抓整板块（2~3 秒）。
-  const r=await fetch('/api/search',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({keyword:kw,kklxdm:activeKklxdm,page:1,page_size:0,refresh:!!refresh,distinct:true,enrich:false})});const d=await r.json();if(d.ok===false){c.innerHTML='<div class="empty">'+esc(d.error||await explainFailure('查询失败'))+'</div>';return}
+  const r=await fetch('/api/search',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({keyword:kw,kklxdm:activeKklxdm,page:1,page_size:0,refresh:!!refresh,distinct:true,enrich:false})});const d=await r.json();if(sequence!==searchSequence)return;if(d.term)acceptSelectionTerm({...d.term,generation:d.generation});if(d.ok===false){c.innerHTML='<div class="empty">'+esc(d.error||await explainFailure('查询失败'))+'</div>';return}
 if(d.error&&!(d.courses&&d.courses.length)){c.innerHTML='<div class="empty">'+esc(d.error)+'</div>';return}
 renderResults(d);enrichCurrentPage()}catch(e){c.innerHTML='<div class="empty">'+esc(e.message||'网络错误')+'</div>'}}
 
@@ -737,9 +759,9 @@ async function enrichCurrentPage(){
   cur.forEach(x=>{const id=x.course_id||x.id;if(!id)return;ids.push(id);if(x.kklxdm)map[id]=x.kklxdm});
   if(!ids.length)return;
   try{
-    const r=await fetch('/api/courses/enrich',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({course_ids:ids,kklxdm_map:map})});
+    const r=await fetch('/api/courses/enrich',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({course_ids:ids,kklxdm_map:map,...selectionPayload()})});
     const j=await r.json();
-    if(mine!==enrichToken)return;              // 已翻页/重查，丢弃
+    if(mine!==enrichToken||j.generation!==d.generation)return;              // 已翻页/重查，丢弃
     if(!j.ok||!j.detail)return;
     let hit=0;
     cur.forEach(x=>{const id=x.course_id||x.id,e=j.detail[id];if(!e||e.error)return;
@@ -779,8 +801,9 @@ function renderResults(d){lastSearchData=d;const c=document.getElementById('sear
 const staleTag=d.stale?'<span class="tag tag-full" title="'+esc(d.error||'')+'">缓存刷新失败，数据可能非最新</span>':'';
 // 数据来自本地留档（选课期已结束 / 教务暂不可达）时明确提示，避免误判为实时数据
 const diskTag=d.from_disk?'<span class="tag tag-info" title="选课期已结束或教务暂不可达，展示的是本地留档列表，仍可预先勾选期望课程">离线缓存'+(d.cache_ts?' · 更新于 '+new Date(d.cache_ts*1000).toLocaleString('zh-CN',{month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit'}):'')+'</span>':'';
+const sourceTag=d.from_disk?'':'<span class="tag tag-info">'+(d.source==='memory'?'内存列表缓存':'本次抓取列表')+'</span>';
 const kwTag=d.keyword?' · 关键词「'+esc(d.keyword)+'」命中 '+(d.filtered_total!=null?d.filtered_total:d.total)+' 门':'';
-const head='<div class="c-meta" style="padding:2px 0 6px;color:#888">'+staleTag+diskTag+'第 '+d.page+' / '+(d.pages||1)+' 页 · 共 '+(d.total!=null?d.total:courses.length)+' 门课程（'+rawTotal+' 个教学班）'+kwTag+'</div>';
+const head='<div class="c-meta" style="padding:2px 0 6px;color:#888">'+staleTag+diskTag+sourceTag+'第 '+d.page+' / '+(d.pages||1)+' 页 · 共 '+(d.total!=null?d.total:courses.length)+' 门课程（'+rawTotal+' 个教学班）'+kwTag+'</div>';
 c.innerHTML=head+courses.map((co,i)=>{const cid=co.course_id||co.id;
   const hasDet=co.detail_loaded===true;
   const cap=parseInt(co.capacity)||0,sel=parseInt(co.selected)||0;
@@ -831,7 +854,7 @@ async function toggleClasses(cid,idx){
 async function loadClasses(cid,idx){
   const box=document.getElementById('cls-'+idx);if(!box)return;
   box.style.display='block';box.innerHTML='<div class="empty">正在查询班级…</div>';
-  try{const r=await fetch('/api/course/'+encodeURIComponent(cid));const d=await r.json();const cls=d.classes||[];if(!cls.length){box.innerHTML='<div class="empty">该课程暂无班级数据</div>';return}
+  try{const r=await fetch('/api/course/'+encodeURIComponent(cid)+'?generation='+encodeURIComponent(selectionPayload().generation));const d=await r.json();if(d.generation!==selectionPayload().generation)return;const cls=d.classes||[];if(!cls.length){box.innerHTML='<div class="empty">该课程暂无班级数据</div>';return}
   // 抢此班必须带课程所属板块码（通识课在板块 10，用默认 01 会被教务拒）。
   // ⚠️ 此前这里引用未定义的 c.kklxdm，每次点击都抛 ReferenceError 并被 catch 吞成
   // 「查询异常：c is not defined」→「班级详情」按钮形同虚设（2026-09-14 修复回归）。
@@ -883,14 +906,18 @@ async function grabClass(cid,jxbId,kk){
   const name=co?(co.name||cid):cid;
   try{
     const r=await fetch('/api/tasks/add',{method:'POST',headers:{'Content-Type':'application/json'},
-      body:JSON.stringify({course_id:cid,course_name:name,target_jxb_id:jxbId,interval:2.0,kklxdm:kk||''})});
+      body:JSON.stringify({course_id:cid,course_name:name,target_jxb_id:jxbId,interval:2.0,kklxdm:kk||'',...selectionPayload()})});
     const d=await r.json();
     logAdd(d.ok?('已加入抢课（指定班级 '+String(jxbId||'').slice(0,8)+'…）：'+name):('加入失败：'+(d.message||'')));
     await refreshTasks();rerenderResults();
   }catch(e){logAdd('加入异常：'+e.message)}
 }
 
-async function addTask(id,name){if(tasks.length>=10){alert('最多添加 10 个任务');return}function pickValue(selId){const el=document.getElementById(selId);return el?el.value:''}function pickRadio(name){const el=document.querySelector('input[name="'+name+'"]:checked');return el?el.value:''}const xnm=pickValue('selXn')||pickValue('kbXn')||pickValue('scXn')||pickValue('exXn')||'2026';const xqm=pickValue('selXq')||pickRadio('kbXq')||pickRadio('scXq')||pickRadio('exXq')||'1';try{const r=await fetch('/api/tasks/add',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({course_id:id,course_name:name,target_jxb_id:'',interval:2.0,xnm:xnm.split('-')[0],xqm,kklxdm:activeKklxdm})});const d=await r.json();if(d.ok){logAdd('加入抢课队列：'+name);await refreshTasks();rerenderResults()}else alert(d.message||'添加失败')}catch(e){alert(e.message)}}
+async function addTask(id,name){
+  if(tasks.length>=10){alert('最多添加 10 个任务');return}
+  try{const r=await fetch('/api/tasks/add',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({course_id:id,course_name:name,target_jxb_id:'',interval:2.0,kklxdm:activeKklxdm,...selectionPayload()})});
+  const d=await r.json();if(d.ok){logAdd('加入抢课队列：'+name);await refreshTasks();rerenderResults()}else alert(d.message||'添加失败')}catch(e){alert(e.message)}
+}
 
 async function removeTask(id){try{await fetch('/api/tasks/remove',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({course_id:id})});logAdd('取消抢课');await refreshTasks();doSearch()}catch(e){}}
 
@@ -901,7 +928,7 @@ async function refreshTasks(){try{const r=await fetch('/api/tasks');const d=awai
 const openLogs=new Set();
 function trackLog(el){const id=el.dataset.tid;if(el.open)openLogs.add(id);else openLogs.delete(id)}
 
-function renderTasks(){const c=document.getElementById('taskList');if(!tasks.length){c.innerHTML='<div class="empty">暂未添加课程</div>';return}c.innerHTML=tasks.map(t=>{const s=t.status==='running'?'监控中':t.status==='success'?'已抢到':'已停止';const tid=esc(t.task_id||t.course_id||t.id);const lg=t.log||[];const logHtml=lg.length?('<details '+(openLogs.has(t.task_id)?'open':'')+' data-tid="'+tid+'" ontoggle="trackLog(this)" style="margin-top:4px"><summary style="font-size:11px;color:#888;cursor:pointer">抢课日志（'+lg.length+' 条，点击展开）</summary><div style="max-height:180px;overflow:auto;font-size:11px;color:#666;margin-top:4px;white-space:pre-wrap;line-height:1.5">'+lg.slice(-60).map(function(x){return esc(x)}).join('\n')+'</div></details>'):'';return'<div class="task-item"><div class="t-name">'+esc(t.course_name||t.name)+'</div><div class="t-meta">'+s+' | 班级 '+esc(t.target_jxb_id||'自动挑班')+' | 尝试 '+t.attempts+' 次 | '+esc(t.last_msg||'')+'</div>'+logHtml+'<button class="btn-red" onclick="removeTask(\''+esc(t.course_id||t.id)+'\')" style="padding:2px 6px;font-size:10px;margin-top:4px">取消抢课</button></div>'}).join('')}
+function renderTasks(){const c=document.getElementById('taskList');if(!tasks.length){c.innerHTML='<div class="empty">暂未添加课程</div>';return}c.innerHTML=tasks.map(t=>{const s=t.status==='running'?'监控中':t.status==='success'?'已抢到':'已停止';const tid=esc(t.task_id||t.course_id||t.id);const lg=t.log||[];const logHtml=lg.length?('<details '+(openLogs.has(t.task_id)?'open':'')+' data-tid="'+tid+'" ontoggle="trackLog(this)" style="margin-top:4px"><summary style="font-size:11px;color:#888;cursor:pointer">抢课日志（'+lg.length+' 条，点击展开）</summary><div style="max-height:180px;overflow:auto;font-size:11px;color:#666;margin-top:4px;white-space:pre-wrap;line-height:1.5">'+lg.slice(-60).map(function(x){return esc(x)}).join('\n')+'</div></details>'):'';return'<div class="task-item"><div class="t-name">'+esc(t.course_name||t.name)+'</div><div class="t-meta">'+s+' | 学期 '+esc(t.xnm||'')+'/'+esc(t.xqm||'')+' | 班级 '+esc(t.target_jxb_id||'自动挑班')+' | 尝试 '+t.attempts+' 次 | '+esc(t.last_msg||'')+'</div>'+logHtml+'<button class="btn-red" onclick="removeTask(\''+esc(t.course_id||t.id)+'\')" style="padding:2px 6px;font-size:10px;margin-top:4px">取消抢课</button></div>'}).join('')}
 
 function logAdd(msg){const box=document.getElementById('logBox');const ts=new Date().toLocaleTimeString();box.innerHTML+='<div>['+ts+'] '+esc(msg)+'</div>';if(box.children.length>60)box.removeChild(box.firstChild);box.scrollTop=box.scrollHeight}
 
@@ -1001,11 +1028,11 @@ function xkParseTime(t){const out=[];if(!t)return out;const dmap={'一':1,'二':
   for(const seg of segs){const m=seg.match(/星期([一二三四五六日])第(\d+)(?:-(\d+))?节(?:\{([^}]*)\})?/);if(!m)continue;
     const s=parseInt(m[2])||0;out.push({day:dmap[m[1]]||0,period_start:s,period_end:parseInt(m[3])||s,weeks_str:m[4]||''})}
   return out}
-async function syncXkSchedule(){const box=document.getElementById('xkMiniTable');box.innerHTML='<div class="empty">同步中...</div>';try{const r=await fetch('/api/selected',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({xnm:document.getElementById('kbXn')?document.getElementById('kbXn').value:'2026',xqm:document.querySelector('input[name="kbXq"]:checked')?document.querySelector('input[name="kbXq"]:checked').value:'3'})});const d=await r.json();if(!d.ok){box.innerHTML='<div class="empty">'+esc(d.error||'同步失败')+'</div>';return}xkEvents=(d.courses||[]).map(c=>{
+async function syncXkSchedule(){const sequence=searchSequence;const box=document.getElementById('xkMiniTable');box.innerHTML='<div class="empty">同步中...</div>';try{const r=await fetch('/api/selected',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'});const d=await r.json();if(sequence!==searchSequence)return;if(!d.ok||d.error){box.innerHTML='<div class="empty">'+esc(d.error||'同步失败')+'</div>';return}xkEvents=(d.courses||[]).map(c=>{
     /* kklxdm 必须带出来：dropXkCourse 的退课 body 要用它做板块鉴权，
        漏了就恒发空串 → 退课必然失败（见 MEMORY 退课硬约束第 3 条）。 */
     const times=xkParseTime(c.time);const clean=function(s){return String(s||'').replace(/<br\s*\/?>/gi,' ').replace(/\s+/g,' ').trim()};
-    return {name:c.name||c.title||'',course_id:c.course_id||'',class_id:c.class_id||'',do_id:c.do_id||'',kklxdm:c.kklxdm||'',teacher:clean(c.teacher),place:clean(c.place||c.location),credit:c.credit||'',category:c.category||'',nature:c.nature||'',weeks:c.weeks||'',time:clean(c.time),times:times};
+    return {selection_term:d.term,selection_generation:d.generation,name:c.name||c.title||'',course_id:c.course_id||'',class_id:c.class_id||'',do_id:c.do_id||'',kklxdm:c.kklxdm||'',teacher:clean(c.teacher),place:clean(c.place||c.location),credit:c.credit||'',category:c.category||'',nature:c.nature||'',weeks:c.weeks||'',time:clean(c.time),times:times};
   });xkLoaded=true;renderXkMini()}catch(e){box.innerHTML='<div class="empty">'+esc(e.message||'网络错误')+'</div>'}}
 function xkColor(i){const pal=['#2563eb','#7c3aed','#db2777','#ea580c','#059669','#0891b2','#4f46e5','#ca8a04'];return pal[i%pal.length]}
 function renderXkMini(){const c=document.getElementById('xkMiniTable');const days=['一','二','三','四','五','六','日'];let h='<table class="xk-mini-table"><thead><tr><th>节次</th>';for(let d=1;d<=7;d++)h+='<th>周'+days[d-1]+'</th>';h+='</tr></thead><tbody>';
@@ -1039,7 +1066,7 @@ function renderXkMini(){const c=document.getElementById('xkMiniTable');const day
   if(!xkEvents.length){c.innerHTML='<div class="empty">暂无已选课程</div>'}}
 function xkShowDetail(i){const ev=xkEvents[i];if(!ev){return}xkSel=i;const d=document.getElementById('xkCourseDetail');let h='<div class="xk-d-name">'+esc(ev.name||'未命名课程')+'</div>';const meta=[];if(ev.time)meta.push('时间：'+esc(ev.time));if(ev.place)meta.push('地点：'+esc(ev.place));if(ev.teacher)meta.push('教师：'+esc(ev.teacher));if(ev.credit)meta.push('学分：'+esc(ev.credit));if(ev.nature)meta.push('性质：'+esc(ev.nature));if(ev.category)meta.push('类别：'+esc(ev.category));if(ev.course_id)meta.push('课程号：'+esc(ev.course_id));if(meta.length)h+='<div class="xk-d-meta">'+meta.join('<br>')+'</div>';h+='<div class="row"><button class="btn btn-red" onclick="dropXkCourse()">退选</button><button class="btn btn-out" onclick="xkClearDetail()">关闭</button></div>';d.innerHTML=h}
 function xkClearDetail(){xkSel=null;document.getElementById('xkCourseDetail').innerHTML=''}
-async function dropXkCourse(){const ev=xkSel!=null?xkEvents[xkSel]:null;if(!ev){return}if(!ev.course_id||!ev.do_id){alert('该课程缺少退选标识，请先同步 API');return}try{const r=await fetch('/api/course/drop',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({course_id:ev.course_id,jxb_ids:ev.do_id,kklxdm:ev.kklxdm||''})});const d=await r.json();if(d.ok){logAdd('退选成功：'+ev.name);xkEvents.splice(xkSel,1);xkSel=null;renderXkMini();xkClearDetail();doSearch()}else{alert(d.message||'退选失败')}}catch(e){alert(e.message)}}
+async function dropXkCourse(){const ev=xkSel!=null?xkEvents[xkSel]:null;if(!ev){return}if(!ev.course_id||!ev.do_id){alert('该课程缺少退选标识，请先同步 API');return}try{const r=await fetch('/api/course/drop',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({course_id:ev.course_id,jxb_ids:ev.do_id,kklxdm:ev.kklxdm||'',...ev.selection_term,generation:ev.selection_generation})});const d=await r.json();if(d.ok){logAdd('退选成功：'+ev.name);xkEvents.splice(xkSel,1);xkSel=null;renderXkMini();xkClearDetail();doSearch()}else{alert(d.message||'退选失败')}}catch(e){alert(e.message)}}
 function toggleXkPanel(){const dual=document.getElementById('xkSchedulePanel').parentElement;xkCollapsed=!xkCollapsed;dual.classList.toggle('xk-collapsed',xkCollapsed);const btn=document.getElementById('xkPanelToggle');if(btn)btn.textContent=xkCollapsed?'展开':'收起'}
 
 async function loadScores(){const c=document.getElementById('scoreList');c.innerHTML='<div class="exam-empty">⏳ 加载中...</div>';try{const r=await fetch('/api/scores',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({xnm:document.getElementById('scXn').value,xqm:document.querySelector('input[name="scXq"]:checked').value})});const d=await r.json();if(!d.ok){c.innerHTML='<div class="exam-empty">'+esc(d.error||'加载失败')+'</div>';return}const items=d.scores||[];if(!items.length){c.innerHTML='<div class="exam-empty">📊 当前学期暂无成绩</div>';return}const colors=['#7c6cf0','#22b8cf','#f06595','#fab005','#51cf66','#ff922b'];c.innerHTML=items.map((it,idx)=>{const name=examVal(it,['kcmc','课程名称']);const score=examVal(it,['bfzcj','cj','yscj','成绩']);const credit=examVal(it,['xf','学分']);const jd=examVal(it,['jd','绩点']);const nature=examVal(it,['kcxzmc','课程性质']);const cat=examVal(it,['kclbmc','课程类别']);const teacher=examVal(it,['jsxm','任课教师']);const college=examVal(it,['jgmc','开课学院']);const method=examVal(it,['khfsmc','khfs','考核方式']);const remark=examVal(it,['bz','成绩备注']);const sg=scoreGrade(score);let h='<div class="exam-card" style="--bar:'+colors[idx%colors.length]+'">';h+='<div class="exam-head"><div><div class="exam-title">'+esc(name||'未命名课程')+'</div>'+(nature||cat?'<div class="exam-sub">'+esc(nature||cat)+(method?' · '+esc(method):'')+'</div>':'')+'</div><div>'+(score?'<div class="score-num">'+esc(score)+'</div>':'')+(sg.t?'<span class="score-grade '+sg.g+'">'+esc(sg.t)+'</span>':'')+'</div></div>';const meta=[];if(credit)meta.push('<span>⭐ '+esc(credit)+'学分</span>');if(jd)meta.push('<span>📈 绩点 '+esc(jd)+'</span>');if(teacher)meta.push('<span>👨‍🏫 '+esc(teacher)+'</span>');if(college)meta.push('<span>🏛️ '+esc(college)+'</span>');if(remark)meta.push('<span>💬 '+esc(remark)+'</span>');if(meta.length)h+='<div class="exam-meta">'+meta.join('')+'</div>';h+='</div>';return h}).join('')}catch(e){c.innerHTML='<div class="exam-empty">'+esc(e.message||'网络错误')+'</div>'}}

@@ -5,6 +5,7 @@ from unittest.mock import DEFAULT, Mock, patch
 
 from course_grabber import courses
 from course_grabber.courses import CourseManager, TaskStatus
+from tests.test_selection_term import prime_context
 
 
 class TaskLifecycleTests(unittest.TestCase):
@@ -14,6 +15,7 @@ class TaskLifecycleTests(unittest.TestCase):
         self.addCleanup(jitter.stop)
         self.mgr = CourseManager(None)
         self.mgr._categories = [{'kklxdm': '10'}]
+        prime_context(self.mgr)
         self.mgr.add_course('C1', kklxdm='10')
         self.fetch = self.mgr._fetch_class_list = Mock(return_value={
             'classes': [{'jxb_id': 'J1', 'remaining': 1, 'is_full': False}],
@@ -91,6 +93,7 @@ class TaskLifecycleTests(unittest.TestCase):
         finish_old = self.start_paused(self.fetch)
         self.mgr.remove_course('C1')
         self.mgr.add_course('C1', xnm='2027', xqm='2', kklxdm='10')
+        prime_context(self.mgr, ('2027', '12'))
         finish_new = self.start_paused(self.fetch)
         finish_old()
         self.submit.assert_not_called()
@@ -162,4 +165,5 @@ class TaskLifecycleTests(unittest.TestCase):
         self.assertTrue(self.mgr._check_course('C1')['grabbed'])
         self.submit.assert_called_once_with(
             'C1', self.fetch.return_value['classes'][0], '2026', '3', kklxdm='10',
+            context=self.mgr._selection_context,
         )

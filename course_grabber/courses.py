@@ -255,9 +255,9 @@ class GrabTask:
     last_result: str = ""
     last_checked_at: float = field(default_factory=time.time)
     added_at: float = field(default_factory=time.time)
-    # 默认跟随当前选课学期 2026-2027-1（xqm: 3=第一学期, 12=第二学期）
-    xnm: str = '2026'
-    xqm: str = '3'
+    # 未绑定明确目标学期的任务不能运行。
+    xnm: str = ''
+    xqm: str = ''
     log: list = field(default_factory=list)
 
     def add_log(self, msg):
@@ -275,6 +275,8 @@ class GrabTask:
             "interval": self.interval,
             "status": self.status.value,
             "attempts": self.attempt_count,
+            "xnm": self.xnm,
+            "xqm": self.xqm,
             "last_msg": self.last_message,
             "last_result": self.last_result,
             "last_checked_at": self.last_checked_at,
@@ -306,10 +308,13 @@ class CourseManager:
         self._initialized = False
         self._categories = []
         self._filters = {}
-        # 2026-2027-1 学期（第三阶段选课目标学期）。此前为 2025/12（上学期），
-        # 学期不对会导致提交/查询全部落空。xqm: 3=第一学期, 12=第二学期。
-        self.xnm = '2026'
-        self.xqm = '3'
+        # 学期只来自本次入口/补头或显式确认，不按日期猜测。
+        self.xnm = ''
+        self.xqm = ''
+        self._selection_generation = 0
+        self._selection_context = None
+        self._pending_context = None
+        self._last_selection_refresh = 0.0
         # 选课期状态（供上层区分"没开放"和"接口坏了"，不再静默返回空）
         self.selection_open = False
         self.selection_state = ''        # open / not_open / session / throttle / network
@@ -400,138 +405,153 @@ class CourseManager:
     # -- Init / page context --
 
     def _init_selection(self, force=False):
-        """进入选课页并收集 head_data：板块 tab + 全部 hidden + Display 补头。
-
-        链路与 work/capture_xk_fixture.py 一致（该脚本已用真实会话验证过）。
-        失败时把原因写进 selection_state / selection_message，不再静默返回空。
-
-        force=True 强制重新拉取。**必须提供这个入口**，因为：
-          - rwlx / xklc（选课轮次）会随阶段切换而变（第一轮 1/1 → 第三轮 1/3），
-            一直用首次解析的缓存值会让提交静默失败（报「不在选课时间内」）；
-          - 板块开放状态、选课时间窗口也可能变（课表接口就是"有时开有时不开"）。
-        2026-09-11 前这里只认 _initialized 缓存，是「数据不实时」的根因之一。
-        """
-        if self._initialized and not force:
-            return True, self._categories
-        if force:
+        with self._task_lock:
+            if self._initialized and not force:
+                return bool(self._selection_context and self._selection_context['term']), self._categories
+            self._selection_generation += 1
+            generation = self._selection_generation
             self._initialized = False
-            self._rwlx_xklc_fallback = False
-
-        ok, resp, err = self._xk_req(_xk_url(XK_INDEX) + "&layout=default", method='GET')
+            self._pending_context = None
+            self._last_selection_refresh = self._now()
+            self.selection_open = False
+            self.selection_state = 'refreshing'
+        ok, response, err = self._xk_req(_xk_url(XK_INDEX) + '&layout=default', method='GET')
         if not ok:
-            self.selection_open = False
-            self.selection_state = err or 'network'
-            self.selection_message = '无法进入选课页，请检查网络或重新登录'
+            with self._task_lock:
+                if generation == self._selection_generation:
+                    self.selection_state = err or 'network'
+                    self.selection_message = '入口刷新失败，历史数据仅供浏览，禁止提交'
             return False, []
-
-        # 选课期检测：iskxk=0 或页面出现非选课期提示
-        m = re.search(r'name="iskxk"\s+id="iskxk"\s+value="(\d+)"', resp)
-        plain = re.sub(r'\s+', ' ', re.sub(r'<[^>]+>', ' ', resp))
-        if (m and m.group(1) == '0') or NODATA_MESSAGE in plain:
-            self.selection_open = False
-            self.selection_state = 'not_open'
-            self.selection_message = NODATA_MESSAGE
-            self._categories = []
-            return False, []
-        self.selection_open = True
-
-        # 全部 hidden input 作为 head_data 基底（含 bklx_id/bh_id/xqh_id/rwlx/xklc…）
-        for name, value in _hidden_inputs(resp).items():
-            self.session.student_info[name] = value
-
-        # 兼容部分学校把关键 ID 放在无 name 的 input 上（沿用原有处理）
-        for key in ('firstXkkzId', 'firstNjdmId', 'firstZyhId', 'firstKklxdm'):
-            km = re.search(rf'id="{re.escape(key)}"\s+value="([^"]*)"', resp)
-            if km:
-                self.session.student_info[key] = km.group(1)
-                canonical = key.replace('first', '').replace('Id', '_id')
-                if not self.session.student_info.get(canonical):
-                    self.session.student_info[canonical] = km.group(1)
-
-        # 板块 tab：a[role=tab] 的 onclick 形如
-        #   queryCourse(this,'01','<xkkz_id>','2025','0212','')
-        # 参数依次为 (kklxdm, xkkz_id, xnm, xqm)。
-        # 坑：onclick 值用双引号包裹、内部参数用单引号，故属性值不能用 [^"\']+ 截取
-        # ——会在第一个单引号处断开，得到 'queryCourse(this,' 且取不到任何参数，
-        # 导致 categories 恒为空、前端没有板块可选（抢课链路整体失效）。
-        self._categories = []
-        for a in re.finditer(r'<a[^>]*role=["\']tab["\'][^>]*>(.*?)</a>', resp, re.I | re.S):
-            oc = (re.search(r'onclick="([^"]+)"', a.group(0))
-                  or re.search(r"onclick='([^']+)'", a.group(0)))
+        index = _hidden_inputs(response)
+        categories = []
+        for a in re.finditer(r'<a[^>]*role=["\']tab["\'][^>]*>(.*?)</a>', response, re.I | re.S):
+            oc = re.search(r'onclick="([^"]+)"', a.group(0)) or re.search(r"onclick='([^']+)'", a.group(0))
             if not oc:
                 continue
-            raw = oc.group(1)
-            vals = re.findall(r"'([^']*)'", raw) or re.findall(r'"([^"]*)"', raw)
-            if len(vals) < 2:
-                continue
-            label = re.sub(r'<[^>]+>', '', a.group(1)).strip()
-            self._categories.append({
-                'kklxdm': vals[0].strip(),
-                'xkkz_id': vals[1].strip(),
-                # tab 携带的学期仅作参考（实测页面上是上一学年），
-                # 不覆盖 self.xnm/self.xqm —— 后者才是本次选课的目标学期
-                'xnm': vals[2].strip() if len(vals) > 2 else '',
-                'xqm': vals[3].strip() if len(vals) > 3 else '',
-                'name': label or vals[0].strip(),
-            })
+            vals = re.findall(r"'([^']*)'", oc.group(1)) or re.findall(r'"([^"]*)"', oc.group(1))
+            if len(vals) >= 2:
+                categories.append({'kklxdm': vals[0].strip(), 'xkkz_id': vals[1].strip(),
+                                   'name': re.sub(r'<[^>]+>', '', a.group(1)).strip()})
+        for key in ('firstXkkzId', 'firstNjdmId', 'firstZyhId', 'firstKklxdm'):
+            match = re.search(rf'id="{key}"\s+value="([^"]*)"', response)
+            if match:
+                index[key.replace('first', '').replace('Id', '_id')] = match.group(1)
+        head, head_ok = {}, False
+        xkkz = (categories[0]['xkkz_id'] if categories else '') or index.get('xkkz_id', '')
+        if xkkz:
+            head_ok, text, _ = self._xk_req(_xk_url(XK_HEAD) + '&layout=default',
+                data={'xkkz_id': xkkz, 'xszxzt': '1', 'kspage': '0'})
+            if head_ok:
+                head = _hidden_inputs(text)
+        evidence = [self._evidence_term(value) for value in (index, head)]
+        provided = [any(key in value for key in ('xkxnm', 'xkxqm')) for value in (index, head)]
+        terms = [term for term, present in zip(evidence, provided) if present]
+        term = terms[0] if terms and all(value is not None and value == terms[0] for value in terms) else None
+        # Authentication identity may be reused; selection authority must come from these responses.
+        excluded = {'xkxnm', 'xkxqm', 'rwlx', 'xklc', 'xklcmc', 'isinxksj', 'iskxk',
+                    'xkkssj', 'xkjssj', 'xkkz_id', 'kklxdm'}
+        fields = {key: value for key, value in self.session.student_info.items() if key not in excluded}
+        fields.update(index)
+        fields.update(head)
+        opened = (index.get('iskxk') == '1' and NODATA_MESSAGE not in response
+                  and head.get('isinxksj', '1') == '1')
+        context = {'generation': generation, 'term': term, 'fields': fields, 'categories': categories,
+                   'open': opened, 'ready': bool(head_ok and fields.get('rwlx') and fields.get('xklc') and opened),
+                   'source': 'entry' if term else 'confirmation_required'}
+        with self._task_lock:
+            if generation != self._selection_generation:
+                return False, []
+            self._pending_context = context
+            self._publish_selection(context)
+            self._head_error = '' if head_ok else '补头失败或缺失，本轮禁止提交'
+            return bool(term), categories
 
-        # Display 补头：合并该页 hidden 字段（参考实现与抓包脚本均有此步）
-        #
-        # ⚠️ 2026-09-11 实测认定：这一步是 rwlx / xklc 的唯一来源，缺它整条抢课链路失效。
-        #   - XK_INDEX 页面里**根本不存在** xklc / rwlx（正则零命中），
-        #     XK_HEAD 补头才是它们出现的地方（实测 98 个 hidden，含 xklc='3' / xklcmc='第3轮'）。
-        #   - 此前这里的 URL **漏了 gnmkdm**，教务直接 500，ok2=False 后整块被静默跳过，
-        #     于是 _context_fields() 回落到硬编码默认 rwlx='2' / xklc='1'，
-        #     提交时教务判定「不在选课时间内」—— 报错信息完全指向错误的方向。
-        #   - 参数必须带 gnmkdm + layout：实测缺 layout 也是 500（同 XK_INDEX 的坑）。
-        if self._categories:
-            xkkz_id = (self._categories[0]['xkkz_id']
-                       or self.session.student_info.get('xkkz_id', ''))
-            ok2, resp2, _ = self._xk_req(
-                _xk_url(XK_HEAD) + "&layout=default", method='POST',
-                data={'xkkz_id': xkkz_id, 'xszxzt': '1', 'kspage': '0'},
-            )
-            if ok2:
-                for name, value in _hidden_inputs(resp2).items():
-                    self.session.student_info[name] = value
-            else:
-                # 不再静默吞掉：补头失败会直接导致轮次码错误，必须留痕
-                self._head_error = '补头失败，轮次码(xklc/rwlx)可能不准'
+    @staticmethod
+    def _evidence_term(fields):
+        year, semester = str(fields.get('xkxnm') or '').strip(), str(fields.get('xkxqm') or '').strip()
+        semester = {'1': '3', '2': '12'}.get(semester, semester)
+        return (year, semester) if re.fullmatch(r'\d{4}', year) and semester in ('3', '12') else None
 
-        self._filters = {k: v for k, v in self.session.student_info.items()
-                         if k.startswith('filter_list')}
+    def _publish_selection(self, context):
+        # Caller holds _task_lock. Publishing never acquires the cache lock or performs IO.
+        term = context['term']
+        if term and term != (self.xnm, self.xqm):
+            self.stop_monitoring()
+            self.xnm, self.xqm = term
+        self._selection_context = context
+        self._categories = context['categories']
         self._initialized = True
-        self.selection_state = 'open'
-        return True, self._categories
+        self.selection_open = bool(term and context['open'])
+        self.selection_state = ('confirmation_required' if not term else
+                                'open' if context['ready'] else 'not_ready')
+        self.selection_message = ('请确认目标学年学期' if not term else
+                                  '选课上下文已刷新' if context['ready'] else '轮次或开放证据不足，禁止提交')
+
+    def confirm_term(self, xnm, xqm):
+        term = self._evidence_term({'xkxnm': xnm, 'xkxqm': xqm})
+        if term is None:
+            return False, '请输入四位学年和第1或第2学期'
+        with self._task_lock:
+            pending = self._pending_context
+            if pending is None or pending['generation'] != self._selection_generation:
+                return False, '请先刷新入口再确认学期'
+            if pending['term'] is not None and term != pending['term']:
+                return False, '本次入口已明确其他学期，请刷新核对，不可借确认覆盖'
+            self._selection_generation += 1
+            context = dict(pending, term=term, source='manual', generation=self._selection_generation)
+            self._pending_context = context
+            self._publish_selection(context)
+            return True, '目标学期已确认；此操作不启动监控，也不确认目标阶段'
+
+    def _context_current(self, context, write=False):
+        return (context is not None and context is self._selection_context
+                and context['generation'] == self._selection_generation and context['term'] is not None
+                and (not write or context['ready']))
+
+    def _read_context(self):
+        if self._selection_context is None:
+            self._init_selection()
+        context = self._selection_context
+        if context is None or context['term'] is None:
+            raise ValueError('请先刷新并确认选课目标学期')
+        return context
+
+    def _term_info(self):
+        context = self._selection_context
+        return {'xnm': self.xnm, 'xqm': self.xqm,
+                'generation': self._selection_generation,
+                'source': context['source'] if context and context['generation'] == self._selection_generation else 'stale',
+                'ready': self._context_current(context, write=True)}
+
+    def _refresh_selection_if_due(self):
+        with self._task_lock:
+            if self._now() - self._last_selection_refresh < 30:
+                return
+            self._last_selection_refresh = self._now()
+        self._init_selection(force=True)
 
     def get_categories(self):
         ok, cats = self._init_selection()
         return cats if ok else []
 
-    def get_selected_courses(self, xnm='2026', xqm='3'):
-        """Fetch courses already chosen by the student (works outside selection period)."""
-        url = '/xsxk/zzxkyzb_cxZzxkYzbChoosedDisplay.html?gnmkdm=N253512'
+    def get_selected_courses(self, xnm=None, xqm=None):
+        context = self._read_context()
+        term = context['term']
+        if (not self._context_current(context) or
+                self._selection_key(xnm or term[0], xqm or term[1], '')[:2] != term):
+            return {'courses': [], 'error': '目标学期已变化，请刷新后重查'}
         try:
-            data = self.session._req(
-                url,
-                method='POST',
-                data={'xkxnm': str(xnm), 'xkxqm': str(xqm)},
-                expect_json=True,
-            )
-        except Exception as e:
-            return {'courses': [], 'error': str(e)}
+            data = self.session._req('/xsxk/zzxkyzb_cxZzxkYzbChoosedDisplay.html?gnmkdm=N253512',
+                method='POST', data={'xkxnm': term[0], 'xkxqm': term[1]}, expect_json=True)
+        except Exception as exc:
+            return {'courses': [], 'error': str(exc)}
+        if not self._context_current(context):
+            return {'courses': [], 'error': '查询期间目标上下文已变化'}
         if not isinstance(data, list):
             return {'courses': [], 'error': 'unexpected response'}
-        # isInxksj 是官方"是否在选课时间"标记（实测 2026-08-28 非选课期返回 "0"），
-        # 比页面文案正则可靠，且该接口在选课期外也能访问。
-        if data and isinstance(data[0], dict) and 'isInxksj' in data[0]:
-            self.selection_open = str(data[0].get('isInxksj')) == '1'
-            self.selection_state = 'open' if self.selection_open else 'not_open'
-        return catalog.parse_selected(data)
+        return dict(catalog.parse_selected(data), term={'xnm': term[0], 'xqm': term[1]}, generation=context['generation'])
 
-    # -- Course search / class detail --
-
-    def _list_payload(self, kk, kspage, jspage):
+    def _list_payload(self, kk, kspage, jspage, context=None):
         """构造 XK_DISPLAY 课程列表请求体（白名单 + 板块 + 窗口）。
 
         只发白名单字段 —— 全量 student_info（134 字段）会被教务判为异常
@@ -540,9 +560,11 @@ class CourseManager:
         ⚠️ 关键词（kcm）绝不进这里：块缓存必须用**无关键词的规范请求**构建，
         否则缓存会绑死首次查询的关键词（教务实测忽略 kcm，但不能赌它永远忽略）。
         """
-        info = self.session.student_info
+        context = context or self._read_context()
+        info = context['fields']
         data = {k: info.get(k, '') for k in XK_PART_FIELDS}
         data.update({
+            "xkxnm": context["term"][0], "xkxqm": context["term"][1],
             "kklxdm": kk,
             "filter_list[0]": kk,   # 必传：缺它课程列表无响应/超时
             "kspage": str(kspage),
@@ -550,7 +572,7 @@ class CourseManager:
         })
         return data
 
-    def _fetch_block_rows(self, kk, max_windows=BLOCK_MAX_WINDOWS):
+    def _fetch_block_rows(self, kk, max_windows=BLOCK_MAX_WINDOWS, context=None):
         """抓取某板块**全部**课程行：按 10 门课一个窗口步进，跨窗口并集去重。
 
         2026-09-11 升级前 search_courses 只查第一个窗口（kspage=1,jspage=10），
@@ -566,6 +588,7 @@ class CourseManager:
             err 为致命错误文本（网络/会话/非 JSON），'' 表示正常到底。
             出错时 rows 可能只有已抓到的部分（调用方判断后决定是否用旧缓存兜底）。
         """
+        context = context or self._read_context()
         rows, seen = [], set()
         err = ''
         for w in range(1, max_windows + 1):
@@ -574,7 +597,7 @@ class CourseManager:
             try:
                 payload = self.session._req(
                     f"{XK_DISPLAY}?gnmkdm={GNMKDM}", method="POST",
-                    data=self._list_payload(kk, kspage, jspage), expect_json=True)
+                    data=self._list_payload(kk, kspage, jspage, context), expect_json=True)
                 result = self._parse_list(payload)
             except Exception as e:
                 # 会话过期/限流页/网络错误都会走到这里（_req 抛异常或非 JSON）
@@ -589,82 +612,63 @@ class CourseManager:
             rows.extend(new)
             if not new:
                 break                       # 全是重复行：教务在原地打转，到此为止
-        # 落盘长期留档（course_cache.json）：选课期结束后列表接口会关闭，
-        # 届时靠这份缓存继续浏览课程、预先勾选期望课程。
-        # 只在「完整抓取且无错」时写，避免部分数据覆盖已有的完整缓存。
-        if rows and not err:
-            try:
-                import course_cache
-                course_cache.save_block(self.xnm, self.xqm, kk, rows)
-            except Exception:
-                pass
         return rows, err
 
-    def _get_block_rows(self, kk, force=False):
-        """取某板块的课程行（带 TTL 缓存）。kk='' 表示全部板块（逐板块并集）。
-
-        - TTL 内直接回缓存（前端翻页/反复搜索零教务请求）
-        - force=True 跳过缓存强制刷新（前端「刷新」入口）
-        - 出错且无数据时**不缓存**，下次调用会重试；正常空板块缓存住，防打爆
-        - 全部板块 '' 的缓存基于各板块的缓存/抓取结果聚合
-
-        Returns:
-            (rows, err)，同 _fetch_block_rows。
-        """
-        key = kk or ''
+    def _get_block_rows(self, kk, force=False, context=None):
+        context = context or self._read_context()
+        term = context['term']
+        key = (*term, kk or '')
         with self._block_cache_lock:
-            if not force:
-                c = self._block_cache.get(key)
-                if c and (time.time() - c['ts']) < BLOCK_CACHE_TTL:
-                    return c['rows'], ''
-                # 内存里没有该板块（进程刚启动/换轮次）：先用**磁盘留档**立即返回，
-                # 不让用户干等整板块重抓（2~3 秒）。前端据 from_disk 提示来源；
-                # 用户点「刷新」（force=True）才会走真实抓取。
-                if c is None and key:
-                    try:
-                        import course_cache
-                        _dr, _ent = course_cache.get_block(self.xnm, self.xqm, key)
-                    except Exception:
-                        _dr, _ent = None, None
-                    if _dr:
-                        self._block_cache[key] = {'rows': _dr, 'ts': time.time()}
-                        self._block_source[key] = 'disk'
-                        self._block_ts[key] = (_ent or {}).get('ts')
-                        return _dr, ''
+            old = self._block_cache.get(key)
+            if old and not force and self._now() - old['ts'] < BLOCK_CACHE_TTL:
+                if self._block_source.get(key) != 'disk':
+                    self._block_source[key] = 'memory'
+                return old['rows'], '' if self._context_current(context) else '入口上下文已过期，显示历史数据'
             if not kk:
-                # 全部板块：逐板块聚合（各板块自己有缓存，重复调用零成本）
-                rows, err = [], ''
-                for cat in self._categories:
-                    r, e = self._get_block_rows(cat.get('kklxdm', ''), force=force)
-                    rows.extend(r)
-                    if e and not err:
-                        err = e
-                self._block_cache[''] = {'rows': rows, 'ts': time.time()}
-                # 任一子板块来自磁盘缓存即视为离线数据（前端显示「离线缓存」提示）
-                self._block_source[''] = (
-                    'disk' if any(
-                        self._block_source.get(c.get('kklxdm', '')) == 'disk'
-                        for c in self._categories) else 'live')
-                return rows, err
-            rows, err = self._fetch_block_rows(kk)
-            if rows or not err:
-                # 有数据，或"正常到底"的空板块 -> 缓存
-                self._block_cache[kk] = {'rows': rows, 'ts': time.time()}
-                self._block_source[kk] = 'live'
-                return rows, err
-            # 抓取失败且无数据 -> 回落**磁盘长期缓存**：
-            # 选课期已结束 / 教务不可达时，仍能浏览课程列表并预先勾选期望课程。
-            try:
-                import course_cache
-                disk_rows, ent = course_cache.get_block(self.xnm, self.xqm, kk)
-            except Exception:
-                disk_rows, ent = None, None
-            if disk_rows:
-                self._block_cache[kk] = {'rows': disk_rows, 'ts': time.time()}
-                self._block_source[kk] = 'disk'
-                self._block_ts[kk] = (ent or {}).get('ts')
+                rows, errors, times = [], [], []
+                for category in context['categories']:
+                    block = category['kklxdm']
+                    values, error = self._get_block_rows(block, force=force, context=context)
+                    rows.extend(values)
+                    if error:
+                        errors.append(error)
+                    timestamp = self._block_ts.get((*term, block))
+                    if timestamp is not None:
+                        times.append(timestamp)
+                child_keys = [(*term, category['kklxdm']) for category in context['categories']]
+                if self._context_current(context):
+                    if not errors:
+                        self._block_cache[key] = {'rows': rows, 'ts': self._now()}
+                    self._block_source[key] = ('disk' if any(self._block_source.get(k) == 'disk' for k in child_keys) else 'live')
+                    self._block_ts[key] = min(times) if times else None
+                return rows, '; '.join(dict.fromkeys(errors))
+            import course_cache
+            disk_rows, entry = course_cache.get_block(*term, kk)
+            if not force and not old and disk_rows:
+                self._block_cache[key] = {'rows': disk_rows, 'ts': self._now()}
+                self._block_source[key] = 'disk'
+                self._block_ts[key] = entry.get('ts')
                 return disk_rows, ''
-            return rows, err
+            if not self._context_current(context):
+                return (old['rows'] if old else disk_rows or []), '入口上下文已过期，显示历史数据'
+            rows, error = self._fetch_block_rows(kk, context=context)
+            if not self._context_current(context):
+                return [], '查询期间上下文已变化，已丢弃旧结果'
+            if not error:
+                self._block_cache[key] = {'rows': rows, 'ts': self._now()}
+                self._block_source[key] = 'live'
+                self._block_ts[key] = self._now()
+                if rows:
+                    course_cache.save_block(*term, kk, rows)
+                return rows, ''
+            # Partial results cannot replace a complete cache from this term.
+            if old:
+                return old['rows'], error
+            if disk_rows:
+                self._block_source[key] = 'disk'
+                self._block_ts[key] = entry.get('ts')
+                return disk_rows, error
+            return rows, error
 
     def clear_block_cache(self):
         """清空课程块缓存（换轮次/学期或需要强制新鲜时用）。"""
@@ -713,7 +717,8 @@ class CourseManager:
              升级后 kcm 不再发给教务：块缓存必须与关键词无关（规范请求），
              否则同一份缓存会绑死首次查询的关键词。
         """
-        self._init_selection()
+        self._init_selection(force=refresh)
+        context = self._read_context()
         page = max(1, int(page or 1))
         # page_size<=0 => **不分页**（返回全部课程，由前端本地切页 → 翻页零请求）。
         # ⚠️ 不能用 `page_size or SEARCH_PAGE_SIZE`：0 会被 `or` 吞成默认值。
@@ -722,8 +727,8 @@ class CourseManager:
         except (TypeError, ValueError):
             _ps = SEARCH_PAGE_SIZE
         page_size = 0 if _ps <= 0 else max(1, _ps)
-        info = self.session.student_info
-        cat = self._categories[0] if self._categories else {}
+        info = context['fields']
+        cat = context['categories'][0] if context['categories'] else {}
         # 板块参数的哨兵语义（2026-09-11 修正）：
         #   None      -> 未指定：hidden kklxdm（实测空串）回落 tab[0]，即板块 01
         #   ''        -> 前端「全部」tab 的显式语义：全板块并集（_get_block_rows('')）。
@@ -734,13 +739,18 @@ class CourseManager:
         else:
             kk = category_kklxdm
 
-        rows, err = self._get_block_rows(kk, force=refresh)
-        result = {"kklxdm": kk, "raw_total": len(rows), "courses": []}
+        rows, err = self._get_block_rows(kk, force=refresh, context=context)
+        result = {"kklxdm": kk, "raw_total": len(rows), "courses": [],
+                  "term": {"xnm": context["term"][0], "xqm": context["term"][1]},
+                  "generation": context["generation"]}
+        cache_key = (*context["term"], kk or "")
+        result["source"] = self._block_source.get(cache_key, "memory")
+        result['cache_ts'] = self._block_ts.get(cache_key)
         # 数据来自磁盘长期缓存（选课期已结束/教务不可达）时明确标注，
         # 前端显示「离线缓存 · 最后更新于 …」，用户仍可浏览并预先勾选期望课程。
-        if self._block_source.get(kk or '') == 'disk':
+        if self._block_source.get(cache_key) == 'disk':
             result["from_disk"] = True
-            result["cache_ts"] = self._block_ts.get(kk or '')
+            result["cache_ts"] = self._block_ts.get(cache_key)
         if err and not rows:
             # 一条数据都没有：如实报错（session/throttle/network），不装作"没课"
             result["error"] = err
@@ -790,7 +800,7 @@ class CourseManager:
             # 用默认 01 查会返回 0 条（前端「余量待查」，而官网能看到）。
             # kklxdm 取自课程行（教务返回自带），零额外请求。
             kk_map = {c["course_id"]: (c.get("kklxdm") or None) for c in page_rows}
-            detail = self.enrich_courses(ids, kklxdm_map=kk_map)
+            detail = self.enrich_courses(ids, kklxdm_map=kk_map, context=context)
             for c in page_rows:
                 d = detail.get(c["course_id"])
                 if not d or d.get("error"):
@@ -804,7 +814,7 @@ class CourseManager:
                 c["detail_loaded"] = True
         return result
 
-    def get_course_detail(self, course_id, kklxdm=None):
+    def get_course_detail(self, course_id, kklxdm=None, context=None):
         """课程详情 = 该课程的全部教学班。
 
         2026-09-11：此前这里自己拼 payload（CLASS_LIST_DEFAULTS + context，
@@ -819,10 +829,10 @@ class CourseManager:
         页内重复点开 / 翻页回来不再重复打教务。
         """
         return self._fetch_class_list(
-            course_id, kklxdm=kklxdm or self._category_code(course_id), use_cache=True
+            course_id, kklxdm=kklxdm or self._category_code(course_id, context), use_cache=True, context=context
         )
 
-    def _context_fields(self, xnm=None, xqm=None, kklxdm=None):
+    def _context_fields(self, xnm=None, xqm=None, kklxdm=None, context=None):
         """构造选课族请求的上下文（板块 / 轮次 / 学期）。
 
         ⚠️ kklxdm 必须与课程所属板块一致（B4，2026-09-11 实测定位）：
@@ -837,37 +847,17 @@ class CourseManager:
             kklxdm: 课程板块码。调用方知道时必须传（用 find_course_category 反查）。
                 None 时回落 student_info → 最后才用板块 01。
         """
-        info = self.session.student_info
-        # 页面 hidden 里 kklxdm / xkkz_id 实测为空串（value=""），必须回落到已解析的
-        # 板块 tab；否则列表与提交都会带空板块被教务拒绝（班级列表退化为纯文本 "0"）。
-        if kklxdm:
-            # 调用方指定板块：取该板块的 tab，拿到配对的 xkkz_id。
-            # 找不到就把 kklxdm 用上（xkkz_id 再回落），好过静默用错板块。
-            cat = next((c for c in self._categories if c.get('kklxdm') == kklxdm), None)
-        else:
-            cat = self._categories[0] if self._categories else {}
-        # ⚠️ rwlx / xklc 是「选课轮次」码，每个阶段取值不同。
-        # 2026-09-11 实测：第三阶段页面真实值为 rwlx='1' / xklc='3'（xklcmc='第3轮'），
-        # 而这里的硬编码默认是 rwlx='2' / xklc='1' —— 用错就直接被教务判定
-        # 「不在选课时间内」，且报错信息完全不指向轮次码，极难排查。
-        # 因此：优先用补头拿到的 hidden 值；拿不到就**显式记录**，不再假装成功。
-        rwlx = info.get('rwlx')
-        xklc = info.get('xklc')
-        if not rwlx or not xklc:
-            self._rwlx_xklc_fallback = True
-            rwlx = rwlx or CLASS_LIST_DEFAULTS['rwlx']
-            xklc = xklc or CLASS_LIST_DEFAULTS['xklc']
-        return {
-            "xkkz_id": (cat or {}).get('xkkz_id', '') or info.get('xkkz_id') or '',
-            "njdm_id": info.get('njdm_id', ''),
-            "zyh_id": info.get('zyh_id', ''),
-            "bh_id": info.get('bh_id', ''),  # 参考实现从 head_data 取，此前缺失
-            "kklxdm": kklxdm or info.get('kklxdm') or (cat or {}).get('kklxdm', '') or '01',
-            "rwlx": rwlx,
-            "xklc": xklc,
-            "xkxnm": str(xnm) if xnm else self.xnm,
-            "xkxqm": str(xqm) if xqm else self.xqm,
-        }
+        context = context or self._read_context()
+        term = context['term']
+        if self._selection_key(xnm or term[0], xqm or term[1], '')[:2] != term:
+            raise ValueError('任务学期与当前目标学期不一致，请明确切期后重建计划')
+        info = context['fields']
+        cat = next((c for c in context['categories'] if c['kklxdm'] == kklxdm), None) if kklxdm else None
+        cat = cat or (context['categories'][0] if context['categories'] else {})
+        return {'xkkz_id': cat.get('xkkz_id') or info.get('xkkz_id', ''),
+                **{key: info.get(key, '') for key in ('njdm_id', 'zyh_id', 'bh_id', 'rwlx', 'xklc')},
+                'kklxdm': kklxdm or info.get('kklxdm') or cat.get('kklxdm', ''),
+                'xkxnm': term[0], 'xkxqm': term[1]}
 
     # -- Task management --
 
@@ -875,9 +865,16 @@ class CourseManager:
                    xnm=None, xqm=None, kklxdm=None):
         # 兜底跟随当前选课学期（self.xnm/self.xqm），不再写死 2025/12。
         # xqm 兼容两种写法：'1'/'2'（第几学期）与 '3'/'12'（教务学期码）。
-        task_xnm = str(xnm) if xnm else self.xnm
-        task_xqm = ('3' if str(xqm) == '1' else ('12' if str(xqm) == '2'
-                    else (str(xqm) if xqm else self.xqm)))
+        if not xnm or not xqm:
+            try:
+                term = self._read_context()['term']
+            except ValueError as exc:
+                return False, str(exc)
+        else:
+            term = (xnm, xqm)
+        task_xnm, task_xqm, course_id = self._selection_key(*term, course_id)
+        if self._evidence_term({'xkxnm': task_xnm, 'xkxqm': task_xqm}) is None:
+            return False, '请确认任务学期'
         with self._task_lock:
             if len(self.tasks) >= self.max_tasks:
                 return False, f"最多添加 {self.max_tasks} 个监控任务"
@@ -904,8 +901,10 @@ class CourseManager:
         if kklxdm:
             cat = next((c for c in self._categories if c.get('kklxdm') == kklxdm), None)
             if cat:
-                self._course_category[str(course_id)] = cat
-        elif str(course_id) not in self._course_category:
+                context = self._selection_context
+                if self._context_current(context) and context['term'] == (task_xnm, task_xqm):
+                    self._course_category[(task_xnm, task_xqm, context['generation'], str(course_id))] = cat
+        elif (task_xnm, task_xqm) == (self.xnm, self.xqm):
             self.find_course_category(course_id)
         return True, "已加入"
 
@@ -926,6 +925,7 @@ class CourseManager:
             generation = self._start_generation
             tasks = list(self.tasks.items())
         self._init_selection()
+        self._refresh_selection_if_due()
         with self._task_lock:
             if generation != self._start_generation:
                 return False, "启动已取消"
@@ -947,6 +947,9 @@ class CourseManager:
             task = self.tasks.get(course_id)
             thread = self._threads.get(course_id)
             if not task or (task.status == TaskStatus.RUNNING and thread and thread.is_alive()):
+                return
+            if self._selection_key(task.xnm, task.xqm, '')[:2] != (self.xnm, self.xqm):
+                task.last_message = '任务保留原学期，不能在当前目标学期启动'
                 return
             # 同一任务重启时复用 GrabTask，每轮独立的停止事件也标识该轮线程。
             ev = threading.Event()
@@ -1003,6 +1006,8 @@ class CourseManager:
             with self._task_lock:
                 if not self._is_current_run(course_id, stop_event):
                     return
+                if result.get('context_changed'):
+                    continue
                 task.attempt_count += 1
                 task.last_checked_at = self._now()
                 task.last_result = result.get("summary", "")
@@ -1032,12 +1037,20 @@ class CourseManager:
         cancelled = {"grabbed": False, "summary": "监控已停止"}
         if stop_event is not None and stop_event.is_set():
             return cancelled
+        self._refresh_selection_if_due()
+        context = self._selection_context
+        if (not self._context_current(context, write=True) or
+                (task is not None and self._selection_key(task.xnm, task.xqm, '')[:2] != context['term'])):
+            return {'grabbed': False, 'summary': '当前学期或轮次尚未确认，等待刷新'}
         # 查询与提交必须用同一学期：此前查询走 manager 级默认、提交走 task 级，两者会不一致
         class_payload = self._fetch_class_list(
             course_id,
             xnm=task.xnm if task else None,
             xqm=task.xqm if task else None,
+            context=context,
         )
+        if not self._context_current(context, write=True):
+            return {**cancelled, 'context_changed': True}
         if stop_event is not None and stop_event.is_set():
             return cancelled
         classes = class_payload.get("classes", [])
@@ -1071,16 +1084,18 @@ class CourseManager:
         # 反查走 find_course_category 的**正负缓存**，命中缓存时零额外请求；
         # 首次未命中会扫板块，但 add_course 冷路径已预热，且结果会被负缓存住，
         # 不会每轮重试都打 6 个请求（教学班轮询间隔 ≥2s，教务限流阈值为连续 >5 次）。
-        cat = self._course_category.get(str(course_id))
-        kk = (cat or {}).get('kklxdm') or self._category_code(course_id)
+        cat = self._course_category.get((*context['term'], context['generation'], str(course_id)))
+        kk = (cat or {}).get('kklxdm') or self._category_code(course_id, context)
         if stop_event is not None and stop_event.is_set():
             return cancelled
         submit_kwargs = {"stop_event": stop_event} if stop_event is not None else {}
         select_payload = self._submit_select(
             course_id, selected_class,
             task.xnm if task else self.xnm, task.xqm if task else self.xqm,
-            kklxdm=kk, **submit_kwargs,
+            kklxdm=kk, context=context, **submit_kwargs,
         )
+        if not self._context_current(context):
+            return {**cancelled, 'context_changed': True}
         if select_payload.get("outcome_unknown"):
             return {
                 "grabbed": False,
@@ -1131,19 +1146,11 @@ class CourseManager:
             "raw": str(select_payload),
         }
 
-    def _category_code(self, course_id):
-        """反查课程所属板块码（kklxdm），供班级列表 / 提交使用。
-
-        为什么要单独方法：_fetch_class_list 是热路径（enrich 会批量调），
-        而 find_course_category 有正负缓存，重复调用零额外请求。
-
-        Returns:
-            板块码字符串；反查不到时返回 None（调用方回落 _context_fields 默认）。
-        """
-        cat = self.find_course_category(course_id)
+    def _category_code(self, course_id, context=None):
+        cat = self.find_course_category(course_id, context=context)
         return (cat or {}).get('kklxdm') or None
 
-    def _fetch_class_list(self, course_id, xnm=None, xqm=None, kklxdm=None, use_cache=False):
+    def _fetch_class_list(self, course_id, xnm=None, xqm=None, kklxdm=None, use_cache=False, context=None):
         """拉取班级列表。传入 xnm/xqm 时用任务级学期，否则用 manager 级学期。
 
         只发 XK_CLASS_FIELDS 白名单：实测 44 字段（CLASS_LIST_DEFAULTS + context）
@@ -1160,15 +1167,17 @@ class CourseManager:
                 限流/网络失败时若存在旧缓存，回落旧值并标 stale=True（高峰期救急）；
                 会话失效不救，必须让上层明确知道要重登。
         """
-        cache_key = (str(course_id), xnm, xqm, kklxdm)
+        context = context or self._read_context()
+        xnm, xqm = context['term'] if xnm is None and xqm is None else (xnm, xqm)
+        cache_key = (str(course_id), xnm, xqm, kklxdm, context['generation'])
         if use_cache:
             with self._block_cache_lock:
                 ent = self._class_cache.get(cache_key)
             if ent and self._now() - ent["ts"] < CLASS_CACHE_TTL:
                 return ent["data"]
 
-        ctx = self._context_fields(xnm=xnm, xqm=xqm, kklxdm=kklxdm)
-        info = self.session.student_info
+        ctx = self._context_fields(xnm=xnm, xqm=xqm, kklxdm=kklxdm, context=context)
+        info = context['fields']
         data = {k: (ctx.get(k) or info.get(k, '') or ('0' if k == 'bklx_id' else ''))
                 for k in XK_CLASS_FIELDS}
         data["kch_id"] = course_id
@@ -1191,6 +1200,8 @@ class CourseManager:
                     stale["stale"] = True
                     return stale
             return {"classes": [], "error": err}
+        if not self._context_current(context):
+            return {"classes": [], "error": "上下文已变化，请重新查询"}
         result = {"classes": self._parse_classes(payload)["classes"]}
         if use_cache:
             with self._block_cache_lock:
@@ -1204,37 +1215,22 @@ class CourseManager:
             for key in [k for k in self._class_cache if k[0] == cid]:
                 self._class_cache.pop(key, None)
 
-    def find_course_category(self, course_id, max_pages=1):
-        """反查课程属于哪个板块，返回该板块的 {kklxdm, xkkz_id, name}。
-
-        为什么需要：提交接口要求 kklxdm 与 xkkz_id **严格配对**（见 _submit_select）。
-        直接用 tab[0]（板块 01 主修课程）会让「通识选修课」等板块的课程提交失败
-        ——而且失败文案是误导性的「不在选课时间内」，极难排查。
-
-        性能约束（重要）：本方法会在轮询循环里被调用，绝不能每轮都打 6 个板块。
-          - 命中结果进 _course_category 正缓存
-          - **未命中也要进负缓存**，否则每轮重试 6 次请求，抢课场景必被教务限流
-        教务限流严格（连续 >5 次即拒），这是硬约束而非优化。
-        """
-        self._init_selection()
-        cid = str(course_id)
-        if cid in self._course_category:
-            return self._course_category[cid]
-        for cat in self._categories:
-            kk = cat.get('kklxdm', '')
-            if not kk:
+    def find_course_category(self, course_id, max_pages=1, context=None):
+        context = context or self._read_context()
+        key = (*context['term'], context['generation'], str(course_id).strip())
+        if key in self._course_category:
+            return self._course_category[key]
+        for cat in context['categories']:
+            rows, error = self._get_block_rows(cat['kklxdm'], context=context)
+            if error:
                 continue
-            # 在整板块的课程行里找（含第 2/3 窗的课）。2026-09-11 升级前只扫
-            # 第一个窗口，后面的课反查不到 → 被误挂到 tab[0] → 提交板块配错。
-            # 块缓存热时零教务请求；冷时逐板块全量抓一次，结果进块缓存。
-            rows, _err = self._get_block_rows(kk)
-            for row in rows:
-                if str(row.get("course_id")) == cid:
-                    self._course_category[cid] = cat
-                    return cat
-        # 负缓存：查不到就记 tab[0]，避免每轮重复扫 6 个板块
-        fallback = self._categories[0] if self._categories else {}
-        self._course_category[cid] = fallback
+            if any(str(row.get('course_id')) == str(course_id) for row in rows):
+                if self._context_current(context):
+                    self._course_category[key] = cat
+                return cat
+        fallback = context['categories'][0] if context['categories'] else {}
+        if self._context_current(context):
+            self._course_category[key] = fallback
         return fallback
 
     @staticmethod
@@ -1246,7 +1242,7 @@ class CourseManager:
                 return cls
         return classes[0] if classes else None
 
-    def enrich_courses(self, course_ids, max_courses=None, kklxdm_map=None):
+    def enrich_courses(self, course_ids, max_courses=None, kklxdm_map=None, context=None):
         """批量补齐课程的班级信息（教师 / 时间 / 地点 / 余量）。
 
         课程列表接口不含这些字段（见 _parse_list 注释），必须逐门课查班级列表。
@@ -1267,6 +1263,7 @@ class CourseManager:
                 前端表现为「余量待查」（官网却能看到）。
                 search_courses 会用课程行自带的 kklxdm 填这里（零额外请求）。
         """
+        context = context or self._read_context()
         ids = [c for c in (course_ids or []) if c]
         if max_courses is None:
             max_courses = LIMITED_ENRICH_MAX
@@ -1282,7 +1279,7 @@ class CourseManager:
                 continue
             try:
                 r = self._fetch_class_list(cid, kklxdm=kklxdm_map.get(cid),
-                                           use_cache=True)
+                                           use_cache=True, context=context)
             except Exception as e:
                 out[cid] = {"error": f"{type(e).__name__}: {e}", "classes": []}
                 continue
@@ -1320,11 +1317,20 @@ class CourseManager:
         xnm, xqm, course_id = str(xnm).strip(), str(xqm).strip(), str(course_id).strip()
         return xnm, {'1': '3', '2': '12'}.get(xqm, xqm), course_id
 
-    def _submit_select(self, course_id, cls, xnm='2026', xqm='3', kklxdm=None, *, stop_event=None):
+    def _submit_select(self, course_id, cls, xnm=None, xqm=None, kklxdm=None, *, stop_event=None, context=None):
         # The key is also the actual wire identity; teaching-class changes cannot bypass it.
         cls = {'jxb_id': cls.get('jxb_id', '')}
-        key = xnm, xqm, course_id = self._selection_key(xnm, xqm, course_id)
+        if stop_event is None or not stop_event.is_set():
+            self._refresh_selection_if_due()
+        context = context or self._selection_context
+        if stop_event is not None and stop_event.is_set():
+            return {'flag': '-1', **_write_error('cancelled')}
+        if not self._context_current(context, write=True):
+            return {'flag': '-1', 'err': 'context', 'msg': '请刷新并确认目标学期；本轮轮次或开放证据不足'}
+        key = xnm, xqm, course_id = self._selection_key(xnm or context['term'][0], xqm or context['term'][1], course_id)
         with self._task_lock:
+            if not self._context_current(context, write=True) or key[:2] != context['term']:
+                return {'flag': '-1', **_write_error('cancelled')}
             if stop_event is not None and stop_event.is_set():
                 return {'flag': '-1', **_write_error('cancelled')}
             blocked = self._drops.get(key) or self._writes.get(key)
@@ -1341,7 +1347,8 @@ class CourseManager:
         def commit_send():
             # Stop and the send commitment have one ordering, without locking network IO.
             with self._task_lock:
-                if self._writes.get(key) is not record or record['write_id'] != write_id:
+                if (self._writes.get(key) is not record or record['write_id'] != write_id
+                        or not self._context_current(context, write=True)):
                     return False
                 if stop_event is not None and stop_event.is_set():
                     return False
@@ -1351,7 +1358,7 @@ class CourseManager:
         result = {'flag': '-1', **_write_error('network')}
         try:
             result = self._send_select(course_id, cls, xnm, xqm, kklxdm,
-                                       stop_event=stop_event, before_send=commit_send)
+                                       stop_event=stop_event, before_send=commit_send, context=context)
             return {**result, 'write_id': record['write_id']}
         finally:
             with self._task_lock:
@@ -1364,7 +1371,7 @@ class CourseManager:
                     else:
                         record['state'] = 'success' if status is True else 'unknown'
 
-    def _send_select(self, course_id, cls, xnm='2026', xqm='3', kklxdm=None, *, stop_event=None, before_send=None):
+    def _send_select(self, course_id, cls, xnm, xqm, kklxdm=None, *, stop_event=None, before_send=None, context=None):
         """提交选课。
 
         stop_event 在发送前生效。outcome_unknown=True 表示需人工复核，不应自动重提。
@@ -1384,15 +1391,16 @@ class CourseManager:
 
         jxb_id 与 do_jxb_id 在本校班级列表里**取值完全相同**，故沿用 jxb_id 即可。
         """
-        info = self.session.student_info
+        info = context['fields']
+        categories = context['categories']
         # kklxdm / xkkz_id 必须成对：调用方未指定板块时，用已解析的 tab[0]
         cat = None
         if kklxdm:
-            cat = next((c for c in self._categories if c.get('kklxdm') == kklxdm), None)
+            cat = next((c for c in categories if c.get('kklxdm') == kklxdm), None)
         if cat is None:
-            cat = self._categories[0] if self._categories else {}
+            cat = categories[0] if categories else {}
         kk = kklxdm or info.get('kklxdm') or cat.get('kklxdm', '') or '10'
-        xkkz = info.get('xkkz_id') or cat.get('xkkz_id', '')
+        xkkz = cat.get('xkkz_id', '') or info.get('xkkz_id', '')
 
         data = {
             "jxb_ids": cls.get("jxb_id", ""),
@@ -1411,8 +1419,8 @@ class CourseManager:
         # 2026-09-11 实测第三阶段为 rwlx='1' / xklc='3'（xklcmc='第3轮'）。
         # 之前硬编码 rwlx='2'/xklc='1' 且补头接口漏 gnmkdm 导致取不到真值，
         # 整条链路静默失效（见 _init_selection 与 _context_fields 的注释）。
-        data['rwlx'] = info.get('rwlx') or SELECT_DEFAULTS['rwlx']
-        data['xklc'] = info.get('xklc') or SELECT_DEFAULTS['xklc']
+        data['rwlx'] = info['rwlx']
+        data['xklc'] = info['xklc']
         # urgent: 发现余量后要立刻提交，不排轮询的队
         # _select_url 已含 ?gnmkdm=，缺了会被教务误报为「无操作权限！」（见模块常量注释）
         ok, payload, err = self._xk_req(
@@ -1438,7 +1446,7 @@ class CourseManager:
             if self._selection_key(task.xnm, task.xqm, task.course.course_id) == key:
                 self.stop_task(cid)
 
-    def drop_course(self, jxb_ids, kch_id, kklxdm=None):
+    def drop_course(self, jxb_ids, kch_id, kklxdm=None, *, context=None):
         """退课。
 
         Args:
@@ -1448,12 +1456,16 @@ class CourseManager:
                 缺失时其默认值（板块 10）会让非通识课的退课失败。
                 None 时回落 student_info，最后才用 '10'。
         """
-        info = self.session.student_info
+        self._refresh_selection_if_due()
+        context = context or self._selection_context
+        if not self._context_current(context, write=True):
+            return {'ok': False, 'err': 'context', 'msg': '请刷新并确认目标学期；本轮上下文不允许写入'}
+        info = context['fields']
         data = {
             "kch_id": kch_id,
             "jxb_ids": jxb_ids,
-            "xkxnm": info.get('xkxnm', '2026'),
-            "xkxqm": info.get('xkxqm', '3'),
+            "xkxnm": context['term'][0],
+            "xkxqm": context['term'][1],
             **DROP_DEFAULTS,
             "njdm_id": info.get('njdm_id', ''),
             "zyh_id": info.get('zyh_id', ''),
@@ -1463,6 +1475,8 @@ class CourseManager:
         data['xkxnm'], data['xkxqm'], data['kch_id'] = key
         binding = None
         with self._task_lock:
+            if not self._context_current(context, write=True):
+                return {'ok': False, **_write_error('cancelled')}
             record = self._writes.get(key)
             blocked = self._drops.get(key)
             if blocked is None and record is not None and record['state'] in ('pending', 'sent'):
@@ -1483,7 +1497,8 @@ class CourseManager:
 
         def commit_send():
             with self._task_lock:
-                if self._drops.get(key) is not drop or drop['write_id'] != write_id:
+                if (self._drops.get(key) is not drop or drop['write_id'] != write_id
+                        or not self._context_current(context, write=True)):
                     return False
                 drop['state'] = 'sent'
                 return True
@@ -1546,6 +1561,7 @@ class CourseManager:
                           for record in self._drops.values())
             return {
                 "writes": writes,
+                "term": self._term_info(),
                 "status": self.status,
                 "tasks": [t.to_dict() for t in self.tasks.values()],
                 "categories": self._categories,
@@ -1580,8 +1596,9 @@ class CourseManager:
             out["message"] = f"无法连接教务系统：{e}"
             return out
 
-        info = self.session.student_info
+        info = (self._selection_context or {}).get('fields', {})
         out["categories"] = cats or []
+        out["term"] = self._term_info()
         out["logged_in"] = bool(getattr(self.session, "logged_in", False))
         out["selection"] = {
             "open": self.selection_open,
@@ -1612,6 +1629,9 @@ class CourseManager:
             return out
 
         out["ok"] = True
+        if not self._context_current(self._selection_context, write=True):
+            out['message'] = self.selection_message
+            return out
         info_xkx = f"第{info.get('xklc', '?')}轮"
         out["message"] = (
             f"选课已开放（{info.get('xklcmc') or info_xkx}）"

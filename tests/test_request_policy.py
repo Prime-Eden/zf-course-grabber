@@ -4,6 +4,7 @@ from types import SimpleNamespace
 from unittest.mock import Mock, call, patch
 
 from course_grabber import courses
+from tests.test_selection_term import prime_context
 
 
 class RequestPolicyTests(unittest.TestCase):
@@ -11,6 +12,7 @@ class RequestPolicyTests(unittest.TestCase):
         self.request = Mock()
         session = SimpleNamespace(student_info={}, _req=self.request)
         self.manager = courses.CourseManager(session)
+        prime_context(self.manager)
         gate = patch.object(courses, 'xk_gate')
         sleep = patch.object(courses.time, 'sleep')
         self.gate = gate.start()
@@ -89,6 +91,7 @@ class RequestPolicyTests(unittest.TestCase):
     def _write_once(self, action, response):
         # Each receipt sample is an independent session; retained writes are tested separately.
         self.manager = courses.CourseManager(SimpleNamespace(student_info={}, _req=self.request))
+        prime_context(self.manager)
         self.request.reset_mock()
         self.sleep.reset_mock()
         # 若误重发，第二次会收到成功回执，掩盖第一次的未知结果。

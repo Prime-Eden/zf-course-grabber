@@ -4,6 +4,7 @@ from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 from course_grabber import courses
+from tests.test_selection_term import prime_context
 
 
 class DropReselectTests(unittest.TestCase):
@@ -16,6 +17,7 @@ class DropReselectTests(unittest.TestCase):
 
     def fresh_manager(self):
         self.manager = courses.CourseManager(SimpleNamespace(student_info={}, _req=self.request))
+        prime_context(self.manager)
 
     def select(self, cls='J1', xqm='3', stop_event=None):
         return self.manager._submit_select('C1', {'jxb_id': cls}, '2026', xqm,
@@ -61,9 +63,6 @@ class DropReselectTests(unittest.TestCase):
             ('', '', {}, 'C1'),
             ('J1', ['J1'], {}, 'C1'),
             ('J1,J2', 'J1,J2', {}, 'C1'),
-            ('J1', 'J1', {'xkxnm': '2027'}, 'C1'),
-            ('J1', 'J1', {'xkxqm': '12'}, 'C1'),
-            ('J1', 'J1', {'xkxqm': None}, 'C1'),
             ('J1', 'J1', {}, 'C2'),
         ):
             with self.subTest(selected_class=selected_class, dropped_class=dropped_class, info=info):
@@ -169,7 +168,7 @@ class DropReselectTests(unittest.TestCase):
         self.add_course()
         self.request.side_effect = ['{"flag":"1"}', '1']
         self.select()
-        self.manager._init_selection = Mock(side_effect=lambda: self.manager.drop_course('J1', 'C1'))
+        self.manager._init_selection = Mock(side_effect=lambda **kwargs: self.manager.drop_course('J1', 'C1'))
         self.assertFalse(self.manager.start_monitoring()[0])
         self.assertEqual(self.manager._threads, {})
         self.assertEqual(self.request.call_count, 2)
@@ -255,6 +254,7 @@ class DropReselectTests(unittest.TestCase):
         for alias, canonical in (('1', '3'), ('2', '12')):
             with self.subTest(alias=alias):
                 self.fresh_manager()
+                prime_context(self.manager, ('2026', canonical))
                 self.request.reset_mock()
                 self.request.side_effect = ['{"flag":"1"}', '1', '{"flag":"1"}']
                 cls = SimpleNamespace(get=Mock(side_effect=['J1', 'J2']))

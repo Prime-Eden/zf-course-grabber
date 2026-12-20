@@ -6,6 +6,7 @@ from types import SimpleNamespace
 from unittest.mock import Mock, patch, mock_open
 
 from course_grabber import courses
+from tests.test_selection_term import prime_context
 
 
 class SubmissionGuardTests(unittest.TestCase):
@@ -15,7 +16,9 @@ class SubmissionGuardTests(unittest.TestCase):
 
     def manager(self, response):
         request = Mock(side_effect=response)
-        return courses.CourseManager(SimpleNamespace(student_info={}, _req=request)), request
+        manager = courses.CourseManager(SimpleNamespace(student_info={}, _req=request))
+        prime_context(manager)
+        return manager, request
 
     def test_timeout_blocks_later_manual_write(self):
         mgr, request = self.manager([TimeoutError(), '{"flag":"1"}'])
@@ -105,7 +108,7 @@ class SubmissionGuardTests(unittest.TestCase):
             mgr, request = self.manager([])
             mgr._categories = [{'kklxdm': '10'}]
             mgr.add_course('C1', kklxdm='10')
-            def initialize():
+            def initialize(**kwargs):
                 if recreate:
                     mgr.remove_course('C1')
                     mgr.add_course('C1', kklxdm='10')
