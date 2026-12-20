@@ -4,7 +4,7 @@ from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 from course_grabber import courses
-from tests.test_selection_term import prime_context
+from tests.test_selection_term import prime_monitor
 
 
 class DropReselectTests(unittest.TestCase):
@@ -17,7 +17,7 @@ class DropReselectTests(unittest.TestCase):
 
     def fresh_manager(self):
         self.manager = courses.CourseManager(SimpleNamespace(student_info={}, _req=self.request))
-        prime_context(self.manager)
+        prime_monitor(self.manager)
 
     def select(self, cls='J1', xqm='3', stop_event=None):
         return self.manager._submit_select('C1', {'jxb_id': cls}, '2026', xqm,
@@ -254,7 +254,7 @@ class DropReselectTests(unittest.TestCase):
         for alias, canonical in (('1', '3'), ('2', '12')):
             with self.subTest(alias=alias):
                 self.fresh_manager()
-                prime_context(self.manager, ('2026', canonical))
+                prime_monitor(self.manager, ('2026', canonical))
                 self.request.reset_mock()
                 self.request.side_effect = ['{"flag":"1"}', '1', '{"flag":"1"}']
                 cls = SimpleNamespace(get=Mock(side_effect=['J1', 'J2']))

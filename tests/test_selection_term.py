@@ -17,17 +17,24 @@ def prime_context(manager, term=('2026', '3')):
     """Give legacy request-policy fixtures explicit fresh selection evidence, without IO."""
     if manager.session is None:
         manager.session = SimpleNamespace(student_info={})
-    manager.session.username = 'offline'
-    manager.risk_accepted = True
     fields = manager.session.student_info
     categories = manager._categories or [{'kklxdm': '10', 'xkkz_id': 'round'}]
     index = inputs(xkxnm=term[0], xkxqm=term[1], iskxk='1')
     for cat in categories:
         index += f'<a role="tab" onclick="queryCourse(this,\'{cat["kklxdm"]}\',\'{cat.get("xkkz_id", "round")}\')">课程</a>'
-    head = inputs(**{'xklcmc': '第二阶段', **fields, 'xkxnm': term[0], 'xkxqm': term[1], 'rwlx': fields.get('rwlx') or '2',
+    head = inputs(**{**fields, 'xkxnm': term[0], 'xkxqm': term[1], 'rwlx': fields.get('rwlx') or '2',
                      'xklc': fields.get('xklc') or '1', 'isinxksj': '1'})
     with patch.object(manager, '_xk_req', side_effect=[(True, index, ''), (True, head, '')]):
         manager._init_selection(force=True)
+
+
+def prime_monitor(manager, term=('2026', '3')):
+    if manager.session is None:
+        manager.session = SimpleNamespace(student_info={})
+    manager.session.username = 'offline'
+    manager.risk_accepted = True
+    manager.session.student_info.setdefault('xklcmc', '第二阶段')
+    prime_context(manager, term)
 
 
 class SelectionTermTests(unittest.TestCase):

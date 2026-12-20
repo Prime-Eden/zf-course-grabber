@@ -2,6 +2,7 @@ from flask import Flask, render_template, request, jsonify, session as fs
 from auth import JW_Session, ScheduleError, QueryError
 from courses import CourseManager
 import os, secrets, threading
+import hashlib
 import re
 from datetime import datetime
 
@@ -82,6 +83,13 @@ def _cm():
         return sessions[sid]
     return None, None
 
+def _install_manager(jw):
+    _, previous = _cm()
+    if previous:
+        previous.stop_monitoring()
+    sessions[_uid()] = (jw, CourseManager(jw))
+
+
 def _selection_context(cm, data):
     context = cm._read_context()
     if data.get('generation') is not None and str(data['generation']) != str(context['generation']):
@@ -123,7 +131,7 @@ def api_login():
             else:
                 msg += '：学号或密码错误，或教务系统无响应'
             return jsonify({'ok': False, 'error': msg})
-        sessions[_uid()] = (jw, CourseManager(jw))
+        _install_manager(jw)
         return jsonify({'ok': True})
     except Exception as e:
         return jsonify({'ok': False, 'error': str(e)})
@@ -154,7 +162,7 @@ def api_login_webvpn():
             msg = 'webvpn 登录未成功'
             msg += f'：{detail}' if detail else '：学号或密码错误，或 webvpn 无响应'
             return jsonify({'ok': False, 'error': msg})
-        sessions[_uid()] = (jw, CourseManager(jw))
+        _install_manager(jw)
         return jsonify({'ok': True})
     except Exception as e:
         return jsonify({'ok': False, 'error': str(e)})
@@ -176,7 +184,7 @@ def api_login_restore():
         detail = getattr(jw, '_login_error', '')
         return jsonify({'ok': False,
                         'error': detail or '没有可恢复的本地会话'})
-    sessions[_uid()] = (jw, CourseManager(jw))
+    _install_manager(jw)
     return jsonify({'ok': True, 'username': jw.username})
 
 @app.route('/api/health', methods=['GET'])
@@ -205,6 +213,7 @@ def api_health():
 def api_logout():
     jw, cm = _cm()
     if jw:
+        cm.stop_monitoring()
         jw.logout()
         sessions.pop(_uid(), None)
     return jsonify({'ok': True})
@@ -356,31 +365,67 @@ def api_tasks():
     _, cm = _cm()
     if not cm:
         return jsonify({'ok': False, 'tasks': []})
-    return jsonify({'ok': True, 'tasks': [t.to_dict() for t in cm.tasks.values()]})
+    snapshot = cm.get_status()
+    return jsonify(ok=True, tasks=snapshot['tasks'], monitoring=snapshot['status'] == 'running',
+                   term=snapshot['term'], owner=_plan_owner(cm))
+
+
+def _plan_owner(cm):
+    name = getattr(cm.session, 'username', None)
+    return hashlib.sha256(name.encode()).hexdigest() if name else None
+
+
+def _plan_item(data):
+    if not isinstance(data, dict):
+        raise ValueError('课程格式错误')
+    item = {k: data.get(k, '') for k in ('course_id', 'course_name', 'kklxdm', 'target_jxb_id')}
+    if not all(isinstance(v, str) and v == v.strip() for v in item.values()) or not item['course_id']:
+        raise ValueError('请核对课程和班级编号')
+    mode = data.get('mode', 'single' if item['target_jxb_id'] else None)
+    if mode == 'ordered' and not item['target_jxb_id']:
+        choices = data.get('choices')
+        if CourseManager.valid_choices(choices):
+            return dict(item, choices=choices)
+    if 'choices' not in data and ((mode == 'single' and item['target_jxb_id'])
+                                  or (mode == 'any' and not item['target_jxb_id'])):
+        return item
+    raise ValueError('请指定单班、按顺序勾选备选班，或明确选择不限班')
+
+
+@app.route('/api/tasks/restore', methods=['POST'])
+def api_restore_plan():
+    _, cm = _cm()
+    if not cm:
+        return jsonify(ok=False, message='请先登录')
+    d = request.get_json(silent=True)
+    if (not isinstance(d, dict) or not d.get('owner') or d['owner'] != _plan_owner(cm)
+            or not d.get('xnm') or not d.get('xqm') or not isinstance(d.get('items'), list)):
+        return jsonify(ok=False, message='计划用户或学期不匹配')
+    try:
+        items = [_plan_item(item) for item in d['items']]
+        context = _selection_context(cm, d)
+        ok, msg = cm.restore_plan(context, items)
+    except ValueError as exc:
+        return jsonify(ok=False, message=str(exc))
+    return jsonify(ok=ok, message=msg)
+
 
 @app.route('/api/tasks/add', methods=['POST'])
 def api_task_add():
     _, cm = _cm()
     if not cm:
-        return jsonify({'ok': False, 'error': 'Not logged in'})
+        return jsonify(ok=False, error='Not logged in')
     d = request.json
     try:
-        _selection_context(cm, d)
-    except ValueError as exc:
-        return jsonify({'ok': False, 'message': str(exc)})
-    # kklxdm：课程所属板块。提交时 xkkz_id 必须与 kklxdm 严格配对
-    # （见 CourseManager._submit_select），前端把当前激活的板块传进来可
-    # 省掉一次反查，并避免非主修板块的课提交失败。
-    ok, msg = cm.add_course(
-        d['course_id'],
-        course_name=d.get('course_name', ''),
-        target_jxb_id=d.get('target_jxb_id', ''),
-        interval=float(d.get('interval', 2.0)),
-        xnm=d.get('xnm'),
-        xqm=d.get('xqm'),
-        kklxdm=d.get('kklxdm') or None,
-    )
-    return jsonify({'ok': ok, 'message': msg})
+        item = _plan_item(d)
+        interval = float(d.get('interval', 2))
+        if not 2 <= interval <= threading.TIMEOUT_MAX:
+            raise ValueError('监控间隔至少 2 秒')
+        context = _selection_context(cm, d)
+        ok, msg = cm.add_course(**item, interval=interval, xnm=context['term'][0], xqm=context['term'][1])
+    except (ValueError, TypeError, OverflowError) as exc:
+        return jsonify(ok=False, message=str(exc))
+    return jsonify(ok=ok, message=msg)
 
 @app.route('/api/tasks/remove', methods=['POST'])
 def api_task_remove():
@@ -463,9 +508,18 @@ def api_monitor_start():
     if not cm.risk_accepted:
         return jsonify({'ok': False, 'error': 'risk_not_accepted',
                         'message': '请先确认抢课风险提示（自动提交选课请求）后再启动'})
-    jw.start_heartbeat(120)
-    ok, msg = cm.start_monitoring()
-    return jsonify({'ok': ok, 'message': msg})
+    data = request.get_json(silent=True) or {}
+    if not isinstance(data, dict):
+        return jsonify(ok=False, message='请确认目标阶段')
+    if cm.tasks and data.get('owner') != _plan_owner(cm):
+        return jsonify(ok=False, message='账号已变化，请刷新后核对计划')
+    displayed = (data.get('xnm'), data.get('xqm'), data.get('task_ids'))
+    ok, msg = cm.start_monitoring(data.get('phase'), data.get('confirmation'), displayed=displayed)
+    if ok:
+        jw.start_heartbeat(120)
+    with cm._task_lock:
+        prompt = cm._phase_prompt
+        return jsonify(ok=ok, message=msg, confirmation=prompt[3] if prompt and not ok else None)
 
 @app.route('/api/monitor/stop', methods=['POST'])
 def api_monitor_stop():

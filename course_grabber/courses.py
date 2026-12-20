@@ -3,6 +3,7 @@ import contextlib
 import json, re, time, threading, random
 from dataclasses import dataclass, field
 from enum import Enum
+from uuid import uuid4
 from typing import Literal
 
 if __package__:
@@ -894,11 +895,8 @@ class CourseManager:
 
     def add_course(self, course_id, course_name="", target_jxb_id="", interval=2.0,
                    xnm=None, xqm=None, kklxdm=None, choices=None):
-        if choices is not None:
-            if (target_jxb_id or not isinstance(choices, list) or not choices
-                    or not all(isinstance(i, str) and i.strip() == i and i for i in choices)
-                    or len(set(choices)) != len(choices)):
-                return False, '请按顺序选择不重复的教学班'
+        if choices is not None and (target_jxb_id or not self.valid_choices(choices)):
+            return False, '请按顺序选择不重复的教学班'
         # xqm 兼容两种写法：'1'/'2'（第几学期）与 '3'/'12'（教务学期码）。
         if not xnm or not xqm:
             try:
@@ -931,19 +929,30 @@ class CourseManager:
             self.tasks[course_id] = task
             task.add_log("已加入监控队列")
 
-        # 板块配对：提交要求 kklxdm 与 xkkz_id 严格配对（见 _submit_select）。
-        # 若调用方给了 kklxdm，直接按它解析出配对的 tab 并缓存；
-        # 否则在**加入任务这一刻**反查一次（此时用户还没在抢课，多几个请求无妨），
-        # 把结果缓存进 _course_category，让后续轮询热路径零额外开销。
-        if kklxdm:
-            cat = next((c for c in self._categories if c.get('kklxdm') == kklxdm), None)
-            if cat:
-                context = self._selection_context
-                if self._context_current(context) and context['term'] == (task_xnm, task_xqm):
-                    self._course_category[(task_xnm, task_xqm, context['generation'], str(course_id))] = cat
-        elif (task_xnm, task_xqm) == (self.xnm, self.xqm):
-            self.find_course_category(course_id)
         return True, "已加入"
+
+    @staticmethod
+    def valid_choices(choices):
+        return (isinstance(choices, list) and bool(choices)
+                and all(isinstance(i, str) and i and i.strip() == i for i in choices)
+                and len(set(choices)) == len(choices))
+
+    def restore_plan(self, context, items):
+        # 只重建待启动任务。计划不触碰风险授权、选退记录和网络。
+        with self._task_lock:
+            if (not self._context_current(context) or self.status == 'running'
+                    or not 0 < len(items) <= self.max_tasks
+                    or len({item['course_id'] for item in items}) != len(items)):
+                return False, '请停止监控并核对学期、课程数和重复课程'
+            self._start_generation += 1
+            self._phase_prompt = None
+            self._stop_events.clear()
+            self._threads.clear()
+            self.tasks = {}
+            self.status = 'idle'
+            for item in items:
+                self.add_course(**item, xnm=context['term'][0], xqm=context['term'][1])
+            return True, '计划已恢复，请核对班序并手动启动'
 
     def remove_course(self, course_id):
         with self._task_lock:
@@ -962,7 +971,7 @@ class CourseManager:
     def _eligible(self, cid, run, context):
         task = self.tasks.get(cid)
         if (not task or not self._is_current_run(cid, run) or not self.risk_accepted
-                or not context.get('open')
+                or not context or not context['open']
                 or not run.user or run.user != getattr(self.session, 'username', None)
                 or not self._context_current(context, write=True) or context['phase_error']
                 or context['term'] != self._selection_key(task.xnm, task.xqm, '')[:2]):
@@ -984,11 +993,17 @@ class CourseManager:
                     or not context['phase']):
                 self.stop_task(cid)
                 self.tasks[cid].last_message = '入口变化或刷新失败，请重新确认阶段并启动'
+            elif self._eligible(cid, run, context):
+                run.active_round = self._round(context)
 
-    def start_monitoring(self, phase='2', confirmation=None):
+    def start_monitoring(self, phase='2', confirmation=None, *, displayed=None):
         with self._task_lock:
             if not self.tasks:
                 return False, "没有可监控的任务"
+            if displayed is not None and displayed != (
+                self.xnm, self.xqm, [task.task_id for task in self.tasks.values()]
+            ):
+                return False, '学期或计划已变化，请刷新后重新核对'
             self._start_generation += 1
             generation = self._start_generation
             user = getattr(self.session, 'username', None)
@@ -999,9 +1014,10 @@ class CourseManager:
             if confirmation is not None:
                 prompt, self._phase_prompt = self._phase_prompt, None
                 if (type(confirmation) is not int or not self._context_current(context, write=True)
-                        or prompt != (user, phase, confirmation, generation - 1, tasks)
-                        or confirmation != context['generation']):
+                        or prompt != (user, phase, context['generation'], confirmation, tasks)
+                        or confirmation != generation - 1):
                     return False, '本次确认已失效，请重新启动'
+                confirmation = context['generation']
         # 手动确认学期只适用于刚确认的快照，再次强刷会丢掉本次确认。
         if confirmation is None and not (
             context and context['source'] == 'manual' and self._context_current(context, write=True)
@@ -1050,6 +1066,8 @@ class CourseManager:
             if not ev.user or not self.risk_accepted:
                 return False
             self._stop_events[course_id] = ev
+            if self._eligible(course_id, ev, self._selection_context):
+                ev.active_round = self._round(self._selection_context)
             task.status = TaskStatus.RUNNING
             self.status = "running"
             task.add_log("开始监控")
@@ -1074,7 +1092,7 @@ class CourseManager:
                     self.status = "idle"
 
     def _new_task_id(self, course_id):
-        return f"task_{course_id}_{int(time.time()*1000)}"
+        return f"task_{course_id}_{uuid4().hex}"
 
     # -- Core monitor / sniping logic --
 
@@ -1426,7 +1444,7 @@ class CourseManager:
     def _submit_select(self, course_id, cls, xnm=None, xqm=None, kklxdm=None, *, stop_event=None, context=None):
         # The key is also the actual wire identity; teaching-class changes cannot bypass it.
         cls = {'jxb_id': cls.get('jxb_id', '')}
-        if stop_event is None or not stop_event.is_set():
+        if not isinstance(stop_event, MonitorRun) and (stop_event is None or not stop_event.is_set()):
             self._refresh_selection_if_due()
         context = context or self._selection_context
         if stop_event is not None and stop_event.is_set():

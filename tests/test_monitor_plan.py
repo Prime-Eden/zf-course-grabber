@@ -1,15 +1,18 @@
+import sys
 import unittest
+from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, mock_open, patch
 
 from course_grabber import courses
-from tests.test_selection_term import prime_context
+from tests.test_selection_term import inputs
 
 
 class MonitorPlanTests(unittest.TestCase):
     def setUp(self):
-        self.session = SimpleNamespace(student_info={}, _req=Mock(return_value='{"flag":"1"}'))
+        self.session = SimpleNamespace(username='offline', student_info={}, _req=Mock(return_value='{"flag":"1"}'))
         self.m = courses.CourseManager(self.session)
+        self.m.risk_accepted = True
         self.refresh('第一阶段')
         self.m.add_course('C', kklxdm='10', choices=['B', 'A'])
         self.m._fetch_class_list = Mock(return_value={'classes': [
@@ -21,11 +24,11 @@ class MonitorPlanTests(unittest.TestCase):
         self.addCleanup(threads.stop)
 
     def refresh(self, label, number='1', opened=True):
-        self.session.student_info.update(xklcmc=label, xklc=number)
-        prime_context(self.m)
-        if not opened:
-            with self.m._task_lock:
-                self.m._publish_selection(dict(self.m._selection_context, ready=False, open=False))
+        index = inputs(xkxnm='2026', xkxqm='3', iskxk='1') + (
+            """<a role="tab" onclick="queryCourse(this,'10','K')">Test</a>""")
+        head = inputs(xklcmc=label, xklc=number, rwlx='1', isinxksj='1' if opened else '0')
+        with patch.object(self.m, '_xk_req', side_effect=[(True, index, ''), (True, head, '')]):
+            self.m._init_selection(force=True)
 
     def start(self, **kwargs):
         with patch.object(self.m, '_init_selection'):
@@ -59,6 +62,16 @@ class MonitorPlanTests(unittest.TestCase):
         for choices in ([], [''], ['A', 'A'], 'A'):
             self.assertFalse(self.m.add_course('other', choices=choices)[0])
 
+    def test_closure_revokes_active_run_even_if_same_round_reopens(self):
+        self.refresh('第二阶段')
+        self.assertTrue(self.start())
+        self.refresh('第二阶段', opened=False)
+        self.refresh('第二阶段')
+        self.poll()
+        self.assertTrue(self.m._stop_events['C'].is_set())
+        self.m._fetch_class_list.assert_not_called()
+        self.session._req.assert_not_called()
+
     def test_round_changes_during_query(self):
         self.refresh('第二阶段')
         self.assertTrue(self.start())
@@ -91,16 +104,52 @@ class MonitorPlanTests(unittest.TestCase):
                 self.assertFalse(self.m._writes)
                 self.m.stop_monitoring()
 
+    def test_restore_is_scoped_and_cannot_import_authority(self):
+        sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'course_grabber'))
+        self.addCleanup(sys.path.pop, 0)
+        with patch('builtins.open', mock_open(read_data='offline-test-key')):
+            import app
+        client = app.app.test_client()
+        with patch.object(app, '_cm', return_value=(self.session, self.m)):
+            self.m.risk_accepted = False
+            self.m._writes[('2026', '3', 'C')] = {'state': 'unknown', 'write_id': 1}
+            snapshot = client.get('/api/tasks').get_json()
+            plan = dict(owner=snapshot['owner'], xnm='2026', xqm='3',
+                        generation=snapshot['term']['generation'],
+                        items=[dict(course_id='C', mode='ordered', choices=['B', 'A'],
+                                    status='running', risk_accepted=True, kklxdm='10')])
+            for change in (dict(owner='other'), dict(xqm='12'), dict(generation=0),
+                           dict(items=[dict(course_id='C', mode='ordered', choices=[])]),
+                           dict(items=[dict(course_id='C')])):
+                self.assertFalse(client.post('/api/tasks/restore', json={**plan, **change}).get_json()['ok'])
+            self.assertTrue(client.post('/api/tasks/restore', json=plan).get_json()['ok'])
+            self.assertEqual(self.m.tasks['C'].choices, ('B', 'A'))
+            self.assertEqual(self.m.tasks['C'].status, courses.TaskStatus.IDLE)
+            self.assertFalse(self.m.risk_accepted)
+            self.assertFalse(self.m._threads)
+            self.m.risk_accepted = True
+            self.session.start_heartbeat = Mock()
+            start = dict(owner=plan['owner'], xnm='2026', xqm='3', phase='2',
+                         task_ids=[snapshot['tasks'][0]['task_id']])
+            self.assertFalse(client.post('/api/monitor/start', json=start).get_json()['ok'])
+            start['task_ids'] = [self.m.tasks['C'].task_id]
+            with patch.object(self.m, '_init_selection'):
+                self.assertTrue(client.post('/api/monitor/start', json=start).get_json()['ok'])
+            self.poll()
+            self.m._fetch_class_list.assert_not_called()
+            self.assertTrue(self.m._submit_select('C', {'jxb_id': 'B'})['outcome_unknown'])
+            self.session._req.assert_not_called()
+
     def test_confirmation_expires_and_is_consumed_once(self):
         self.refresh('不明轮次')
         self.assertFalse(self.start())
-        gen = self.m._selection_generation
+        gen = self.m._phase_prompt[3]
         with patch.object(self.m, '_now', return_value=self.m._selection_context['started'] + 30):
             self.assertFalse(self.start(confirmation=gen))
         self.assertFalse(self.start(confirmation=gen))
         self.refresh('不明轮次')
         self.assertFalse(self.start())
-        gen = self.m._selection_generation
+        gen = self.m._phase_prompt[3]
         self.assertTrue(self.start(confirmation=gen))
         self.assertFalse(self.start(confirmation=gen))
         self.assertTrue(self.poll()['grabbed'])
