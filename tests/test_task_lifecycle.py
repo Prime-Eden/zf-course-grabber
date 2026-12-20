@@ -103,6 +103,7 @@ class TaskLifecycleTests(unittest.TestCase):
         self.assertEqual(self.mgr.tasks['C1'].status, TaskStatus.SUCCESS)
 
     def test_stop_during_category_lookup_never_submits(self):
+        self.mgr.tasks['C1'].kklxdm = ''
         self.mgr._course_category.clear()
         self.mgr._category_code = Mock(return_value='10')
         finish = self.start_paused(self.mgr._category_code)
@@ -121,15 +122,16 @@ class TaskLifecycleTests(unittest.TestCase):
         finish_new()
         self.assertEqual(task.status, TaskStatus.SUCCESS)
 
-    def test_success_stops_other_tasks_before_their_queries_return(self):
+    def test_success_leaves_other_tasks_running(self):
         self.mgr.add_course('C2', kklxdm='10')
         finish_other = self.start_paused(self.fetch, 'C2')
         finish_winner = self.start_paused(self.fetch)
         finish_winner()
-        self.assertEqual(self.mgr.tasks['C2'].status, TaskStatus.STOPPED)
+        self.assertEqual(self.mgr.tasks['C2'].status, TaskStatus.RUNNING)
+        self.assertEqual(self.mgr.status, 'running')
         finish_other()
-        self.submit.assert_called_once()
-        self.assertEqual(self.submit.call_args.args[0], 'C1')
+        self.assertEqual([call.args[0] for call in self.submit.call_args_list], ['C1', 'C2'])
+        self.assertEqual(self.mgr.tasks['C2'].status, TaskStatus.SUCCESS)
         self.assertEqual(self.mgr.status, 'grabbed')
         self.assertEqual(self.mgr.tasks['C1'].status, TaskStatus.SUCCESS)
 

@@ -244,6 +244,16 @@ class CourseInfo:
         }
 
 
+class MonitorRun(threading.Event):
+    """每次启动独立授权。轮次编号本身不能证明选课阶段。"""
+    def __init__(self, user, phase, confirmation):
+        super().__init__()
+        self.user = user
+        self.phase = phase
+        self.confirmation = confirmation
+        self.active_round = None
+
+
 @dataclass
 class GrabTask:
     task_id: str
@@ -260,6 +270,8 @@ class GrabTask:
     xnm: str = ''
     xqm: str = ''
     log: list = field(default_factory=list)
+    choices: tuple = ()
+    kklxdm: str = ""
 
     def add_log(self, msg):
         ts = time.strftime("%H:%M:%S")
@@ -273,6 +285,8 @@ class GrabTask:
             "course_id": self.course.course_id,
             "course_name": self.course.name,
             "target_jxb_id": self.target_jxb_id,
+            "choices": list(self.choices),
+            "kklxdm": self.kklxdm,
             "interval": self.interval,
             "status": self.status.value,
             "attempts": self.attempt_count,
@@ -331,6 +345,7 @@ class CourseManager:
         self._course_category = {}
         # 抢课自动化提交前的风险确认门（借鉴 cookie9 accept-risk，见 /api/monitor/start）
         self.risk_accepted = False
+        self._phase_prompt = None
         # 课程块缓存 {kklxdm 或 ''(全部板块): {'rows': [...], 'ts': float}}，见 _get_block_rows
         self._block_cache = {}
         # ''（全部板块）聚合会递归取各板块缓存，需可重入锁
@@ -421,6 +436,7 @@ class CourseManager:
             with self._task_lock:
                 if generation == self._selection_generation:
                     self.selection_state = err or 'network'
+                    self._invalidate_runs(None)
                     self.selection_message = '入口刷新失败，历史数据仅供浏览，禁止提交'
             return False, []
         index = _hidden_inputs(response)
@@ -456,7 +472,16 @@ class CourseManager:
         fields.update(head)
         opened = (index.get('iskxk') == '1' and NODATA_MESSAGE not in response
                   and head.get('isinxksj', '1') == '1')
+        # 只认明确阶段，不用轮次序号推测。相互矛盾的入口禁止授权。
+        phases = set()
+        for evidence in (index, head):
+            match = re.fullmatch(r'第([一二三123])阶段', evidence.get('xklcmc', '').strip())
+            if match:
+                phases.add(match[1].translate(str.maketrans('一二三', '123')))
+        conflict = len(phases) > 1 or any(
+            index.get(k) and head.get(k) and index[k] != head[k] for k in ('xklc', 'rwlx'))
         context = {'generation': generation, 'term': term, 'fields': fields, 'categories': categories,
+                   'phase': next(iter(phases), None), 'phase_error': conflict or not head_ok,
                    'started': started,
                    'open': opened, 'ready': bool(head_ok and fields.get('rwlx') and fields.get('xklc') and opened),
                    'source': 'entry' if term else 'confirmation_required'}
@@ -481,6 +506,7 @@ class CourseManager:
             self.stop_monitoring()
             self.xnm, self.xqm = term
         self._selection_context = context
+        self._invalidate_runs(context)
         self._categories = context['categories']
         self._initialized = True
         self.selection_open = bool(term and context['open'])
@@ -867,8 +893,12 @@ class CourseManager:
     # -- Task management --
 
     def add_course(self, course_id, course_name="", target_jxb_id="", interval=2.0,
-                   xnm=None, xqm=None, kklxdm=None):
-        # 兜底跟随当前选课学期（self.xnm/self.xqm），不再写死 2025/12。
+                   xnm=None, xqm=None, kklxdm=None, choices=None):
+        if choices is not None:
+            if (target_jxb_id or not isinstance(choices, list) or not choices
+                    or not all(isinstance(i, str) and i.strip() == i and i for i in choices)
+                    or len(set(choices)) != len(choices)):
+                return False, '请按顺序选择不重复的教学班'
         # xqm 兼容两种写法：'1'/'2'（第几学期）与 '3'/'12'（教务学期码）。
         if not xnm or not xqm:
             try:
@@ -892,6 +922,8 @@ class CourseManager:
                 task_id=self._new_task_id(course_id),
                 course=course,
                 target_jxb_id=target_jxb_id,
+                choices=tuple(choices or ()),
+                kklxdm=kklxdm or '',
                 interval=interval,
                 xnm=task_xnm,
                 xqm=task_xqm,
@@ -922,22 +954,77 @@ class CourseManager:
             self._stop_events.pop(course_id, None)
             self._threads.pop(course_id, None)
 
-    def start_monitoring(self):
+    @staticmethod
+    def _round(context):
+        fields = context['fields']
+        return (fields.get('rwlx'), fields.get('xklc'), fields.get('xklcmc'))
+
+    def _eligible(self, cid, run, context):
+        task = self.tasks.get(cid)
+        if (not task or not self._is_current_run(cid, run) or not self.risk_accepted
+                or not context.get('open')
+                or not run.user or run.user != getattr(self.session, 'username', None)
+                or not self._context_current(context, write=True) or context['phase_error']
+                or context['term'] != self._selection_key(task.xnm, task.xqm, '')[:2]):
+            return False
+        if run.confirmation is not None:
+            return context['generation'] == run.confirmation and context['phase'] is None
+        return (context['phase'] == run.phase and
+                run.active_round in (None, self._round(context)))
+
+    def _invalidate_runs(self, context):
+        self._phase_prompt = None
+        for cid, run in self._stop_events.items():
+            if (not isinstance(run, MonitorRun) or run.is_set()
+                    or self.tasks[cid].status != TaskStatus.RUNNING):
+                continue
+            if (not context or not context['term'] or context['phase_error']
+                    or not self.risk_accepted or run.user != getattr(self.session, 'username', None)
+                    or (run.active_round and not self._eligible(cid, run, context))
+                    or not context['phase']):
+                self.stop_task(cid)
+                self.tasks[cid].last_message = '入口变化或刷新失败，请重新确认阶段并启动'
+
+    def start_monitoring(self, phase='2', confirmation=None):
         with self._task_lock:
             if not self.tasks:
                 return False, "没有可监控的任务"
             self._start_generation += 1
             generation = self._start_generation
-            tasks = list(self.tasks.items())
-        self._init_selection()
-        self._refresh_selection_if_due()
+            user = getattr(self.session, 'username', None)
+            if not user or not self.risk_accepted or phase not in ('2', '3'):
+                return False, '请确认用户、风险和目标阶段'
+            tasks = tuple(self.tasks.items())
+            context = self._selection_context
+            if confirmation is not None:
+                prompt, self._phase_prompt = self._phase_prompt, None
+                if (type(confirmation) is not int or not self._context_current(context, write=True)
+                        or prompt != (user, phase, confirmation, generation - 1, tasks)
+                        or confirmation != context['generation']):
+                    return False, '本次确认已失效，请重新启动'
+        # 手动确认学期只适用于刚确认的快照，再次强刷会丢掉本次确认。
+        if confirmation is None and not (
+            context and context['source'] == 'manual' and self._context_current(context, write=True)
+        ):
+            self._init_selection(force=True)
         with self._task_lock:
-            if generation != self._start_generation:
-                return False, "启动已取消"
-            for cid, task in tasks:
-                if self.tasks.get(cid) is task:
-                    self.start_task(cid)
-            return True, f"已启动 {len(self.tasks)} 个任务"
+            context = self._selection_context
+            if (generation != self._start_generation or user != getattr(self.session, 'username', None)
+                    or not self.risk_accepted or tuple(self.tasks.items()) != tasks
+                    or not self._context_current(context) or context['phase_error']
+                    or not 0 <= self._now() - context['started'] < SELECTION_REFRESH_INTERVAL):
+                return False, '启动已取消或入口证据不足，请刷新并核对学期'
+            if not context['phase']:
+                if not self._context_current(context, write=True):
+                    return False, '阶段无法识别，请在目标阶段实际开放后启动'
+                if confirmation is None:
+                    self._phase_prompt = (user, phase, context['generation'], generation, tasks)
+                    return False, '无法识别阶段，请核对教务实际开放情况'
+                if confirmation != context['generation']:
+                    return False, '入口已变化，请重新启动'
+            count = sum(bool(self._start_run(cid, MonitorRun(user, phase, confirmation))) for cid, task in tasks
+                        if self.tasks.get(cid) is task and task.status != TaskStatus.SUCCESS)
+            return (True, f'已启动 {count} 个任务') if count else (False, '本学期没有可启动的任务')
 
     def stop_monitoring(self):
         with self._task_lock:
@@ -948,6 +1035,9 @@ class CourseManager:
         return True, "已停止"
 
     def start_task(self, course_id):
+        return self._start_run(course_id, MonitorRun(getattr(self.session, 'username', None), '2', None))
+
+    def _start_run(self, course_id, ev):
         with self._task_lock:
             task = self.tasks.get(course_id)
             thread = self._threads.get(course_id)
@@ -957,7 +1047,8 @@ class CourseManager:
                 task.last_message = '任务保留原学期，不能在当前目标学期启动'
                 return
             # 同一任务重启时复用 GrabTask，每轮独立的停止事件也标识该轮线程。
-            ev = threading.Event()
+            if not ev.user or not self.risk_accepted:
+                return False
             self._stop_events[course_id] = ev
             task.status = TaskStatus.RUNNING
             self.status = "running"
@@ -965,6 +1056,7 @@ class CourseManager:
             t = threading.Thread(target=self._watch_loop, args=(course_id, ev), daemon=True)
             self._threads[course_id] = t
             t.start()
+            return True
 
     def stop_task(self, course_id):
         with self._task_lock:
@@ -1006,17 +1098,20 @@ class CourseManager:
                         return
                     task.last_message = str(e)[:120]
                     task.add_log(f"异常：{task.last_message}")
+                    if stop_event.confirmation is not None:
+                        self.stop_task(course_id)
+                        return
                 continue
 
             with self._task_lock:
                 if not self._is_current_run(course_id, stop_event):
                     return
-                if result.get('context_changed'):
+                if result.get('context_changed') and stop_event.confirmation is None:
                     continue
                 task.attempt_count += 1
                 task.last_checked_at = self._now()
                 task.last_result = result.get("summary", "")
-                if result.get("outcome_unknown"):
+                if result.get("outcome_unknown") or (stop_event.confirmation is not None and not result.get("grabbed")):
                     self.stop_task(course_id)
                     task.last_message = task.last_result
                     task.add_log(task.last_message)
@@ -1026,10 +1121,8 @@ class CourseManager:
                     task.last_message = "抢课成功"
                     task.add_log("抢课成功")
                     self.last_global_result = result
-                    self.status = "grabbed"
-                    for cid in self.tasks:
-                        if cid != course_id:
-                            self.stop_task(cid)
+                    if not any(t.status == TaskStatus.RUNNING for t in self.tasks.values()):
+                        self.status = "grabbed"
                     return
                 task.last_message = result.get("summary", "暂无结果")
                 if result.get("log"):
@@ -1047,12 +1140,23 @@ class CourseManager:
         if (not self._context_current(context, write=True) or
                 (task is not None and self._selection_key(task.xnm, task.xqm, '')[:2] != context['term'])):
             return {'grabbed': False, 'summary': '当前学期或轮次尚未确认，等待刷新'}
-        # 查询与提交必须用同一学期：此前查询走 manager 级默认、提交走 task 级，两者会不一致
+        if isinstance(stop_event, MonitorRun):
+            with self._task_lock:
+                if not self._eligible(course_id, stop_event, context):
+                    return {'grabbed': False, 'summary': f'等待第{stop_event.phase}阶段开放'}
+                stop_event.active_round = self._round(context)
+        kk = (task and task.kklxdm) or self._category_code(course_id, context)
+        if isinstance(stop_event, MonitorRun) and not any(
+            cat.get('kklxdm') == kk and cat.get('xkkz_id') for cat in context['categories']
+        ):
+            return {'grabbed': False, 'summary': '板块已变化，请重新核对课程'}
+        if not self._context_current(context, write=True) or (stop_event and stop_event.is_set()):
+            return cancelled
         class_payload = self._fetch_class_list(
             course_id,
             xnm=task.xnm if task else None,
             xqm=task.xqm if task else None,
-            context=context,
+            kklxdm=kk, context=context,
         )
         if not self._context_current(context, write=True):
             return {**cancelled, 'context_changed': True}
@@ -1068,8 +1172,14 @@ class CourseManager:
                 return {"grabbed": False, "summary": summary, "log": summary}
             return {"grabbed": False, "summary": "未获取到班级信息", "log": "班级列表为空"}
 
-        selected_class = self._select_target_class(classes, task.target_jxb_id if task else "")
-        if not selected_class:
+        if task and task.choices:
+            available = {c.get('jxb_id'): c for c in classes if c.get('remaining', 0) > 0}
+            selected_class = next((available[i] for i in task.choices if i in available), None)
+            if not selected_class:
+                return {'grabbed': False, 'summary': '备选班暂无余量'}
+        else:
+            selected_class = self._select_target_class(classes, task.target_jxb_id if task else "")
+        if not selected_class or not selected_class.get('jxb_id'):
             return {"grabbed": False, "summary": "未找到指定教学班，等待刷新", "log": ""}
 
         remaining = selected_class.get("remaining", 0)
@@ -1082,15 +1192,6 @@ class CourseManager:
                 }
             return {"grabbed": False, "summary": f"当前剩余 {remaining}", "log": ""}
 
-        # 提交必须用「该课程所属板块」的 kklxdm + xkkz_id 配对（见 _submit_select）。
-        # 用 tab[0] 会让非主修板块的课提交失败，且报错文案误导（实测回「无操作权限！」）。
-        #
-        # 板块来源优先级：① 调用方/任务已写入的缓存 → ② _category_code 反查。
-        # 反查走 find_course_category 的**正负缓存**，命中缓存时零额外请求；
-        # 首次未命中会扫板块，但 add_course 冷路径已预热，且结果会被负缓存住，
-        # 不会每轮重试都打 6 个请求（教学班轮询间隔 ≥2s，教务限流阈值为连续 >5 次）。
-        cat = self._course_category.get((*context['term'], context['generation'], str(course_id)))
-        kk = (cat or {}).get('kklxdm') or self._category_code(course_id, context)
         if stop_event is not None and stop_event.is_set():
             return cancelled
         submit_kwargs = {"stop_event": stop_event} if stop_event is not None else {}
@@ -1338,6 +1439,8 @@ class CourseManager:
                 return {'flag': '-1', **_write_error('cancelled')}
             if stop_event is not None and stop_event.is_set():
                 return {'flag': '-1', **_write_error('cancelled')}
+            if isinstance(stop_event, MonitorRun) and not self._eligible(course_id, stop_event, context):
+                return {'flag': '-1', **_write_error('cancelled')}
             blocked = self._drops.get(key) or self._writes.get(key)
             if blocked is not None:
                 return {'flag': '-1', 'outcome_unknown': True,
@@ -1353,7 +1456,8 @@ class CourseManager:
             # Stop and the send commitment have one ordering, without locking network IO.
             with self._task_lock:
                 if (self._writes.get(key) is not record or record['write_id'] != write_id
-                        or not self._context_current(context, write=True)):
+                        or not self._context_current(context, write=True)
+                        or (isinstance(stop_event, MonitorRun) and not self._eligible(course_id, stop_event, context))):
                     return False
                 if stop_event is not None and stop_event.is_set():
                     return False
