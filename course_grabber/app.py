@@ -84,10 +84,21 @@ def _cm():
     return None, None
 
 def _install_manager(jw):
-    _, previous = _cm()
-    if previous:
-        previous.stop_monitoring()
-    sessions[_uid()] = (jw, CourseManager(jw))
+    manager = CourseManager(jw)
+    with _login_lock:
+        old_jw, previous = _cm()
+        if previous:
+            previous.stop_monitoring()
+            if old_jw is not jw:
+                old_jw.stop_heartbeat()
+        sessions[_uid()] = (jw, manager)
+
+
+def _heartbeat_status(jw):
+    if getattr(jw, 'logged_in', True) is False:
+        return dict(ok=False, logged_in=False, heartbeat=False,
+                    error_kind='session', message='会话已过期，请重新登录')
+    return dict(logged_in=True, heartbeat=getattr(jw, '_heartbeat_running', False))
 
 
 def _selection_context(cm, data):
@@ -196,11 +207,14 @@ def api_health():
     而不是一律弹「session 已过期」误导用户反复重登。
     force=1 时强制重新拉取（含刷新 rwlx/xklc 轮次码）。
     """
-    _, cm = _cm()
+    jw, cm = _cm()
     if not cm:
         return jsonify({'ok': False, 'logged_in': False,
                         'error_kind': 'session',
                         'message': '尚未登录'})
+    status = _heartbeat_status(jw)
+    if not status['logged_in']:
+        return jsonify(status)
     force = request.args.get('force', '1') != '0'
     try:
         return jsonify(cm.health(force=force))
@@ -516,7 +530,10 @@ def api_monitor_start():
     displayed = (data.get('xnm'), data.get('xqm'), data.get('task_ids'))
     ok, msg = cm.start_monitoring(data.get('phase'), data.get('confirmation'), displayed=displayed)
     if ok:
-        jw.start_heartbeat(120)
+        # 监控初始化期间可能已换登录，不能重新启动旧会话的心跳。
+        with _login_lock:
+            if _cm()[0] is jw:
+                jw.start_heartbeat(120)
     with cm._task_lock:
         prompt = cm._phase_prompt
         return jsonify(ok=ok, message=msg, confirmation=prompt[3] if prompt and not ok else None)
@@ -537,7 +554,7 @@ def api_status():
         return jsonify({'logged_in': False})
     snapshot = cm.get_status()
     return jsonify({
-        'logged_in': True,
+        **_heartbeat_status(jw),
         'username': jw.username,
         'monitoring': snapshot['status'] == 'running',
         'status': snapshot['status'],
@@ -545,7 +562,6 @@ def api_status():
         'writes': snapshot['writes'],
         'term': snapshot['term'],
         'categories': snapshot['categories'],
-        'heartbeat': jw._heartbeat_running,
         'risk_accepted': cm.risk_accepted,
         'selection': {
             'open': cm.selection_open,
