@@ -6,7 +6,7 @@ from types import SimpleNamespace
 from unittest.mock import Mock, patch, mock_open
 
 from course_grabber import courses
-from tests.test_selection_term import prime_context
+from tests.test_selection_term import prime_monitor
 
 
 class SubmissionGuardTests(unittest.TestCase):
@@ -17,7 +17,7 @@ class SubmissionGuardTests(unittest.TestCase):
     def manager(self, response):
         request = Mock(side_effect=response)
         manager = courses.CourseManager(SimpleNamespace(student_info={}, _req=request))
-        prime_context(manager)
+        prime_monitor(manager)
         return manager, request
 
     def test_timeout_blocks_later_manual_write(self):

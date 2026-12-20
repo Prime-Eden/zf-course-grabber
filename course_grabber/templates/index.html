@@ -413,7 +413,9 @@ input[type=checkbox],input[type=radio]{accent-color:var(--brand)}
 
 <div class="set-row"><label title="教务会话保存在本地 session.json，心跳保活期间刷新页面无需重新登录"><input type="checkbox" id="keepLogin" checked disabled> 保持登录（本地会话保活中）</label></div>
 
-<div style="margin:6px 0"><b>当前排队抢课</b></div>
+<div class="set-row"><b>待选计划</b><button onclick="restorePlan()">恢复本学期计划</button></div>
+<div class="c-meta">增删自动保存在此浏览器。恢复后需手动启动，每门课独立结束。</div>
+<div class="set-row"><label>目标阶段 <select id="targetPhase"><option value="2">第二阶段</option><option value="3">第三阶段</option></select></label></div>
 
 <div id="taskList"><div class="empty">暂未添加课程</div></div>
 
@@ -704,7 +706,7 @@ function navTo(page){activePage=page;document.querySelectorAll('.topnav .tab').f
 
 async function doLogout(){try{await fetch('/api/logout',{method:'POST'})}catch(e){}location.reload()}
 
-function startPoll(){if(pollTimer)clearInterval(pollTimer);pollTimer=setInterval(refreshTasks,3000)}
+function startPoll(){if(pollTimer)clearInterval(pollTimer);refreshTasks();pollTimer=setInterval(refreshTasks,3000)}
 
 async function loadCategories(){
   const h=await getHealth(true);
@@ -863,17 +865,34 @@ async function loadClasses(cid,idx){
   const co=((lastSearchData||{}).courses||[]).find(x=>(x.course_id||x.id)===cid);
   const kk=co?(co.kklxdm||''):'';
   box.innerHTML='<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px"><b>班级详情（'+cls.length+' 个）</b><span>'
-    +'<button class="btn-pri" onclick="addTask(\''+esc(cid)+'\',\''+esc((co&&co.name)||cid)+'\')" style="font-size:11px;padding:2px 8px;margin-right:4px">自动挑有余量的班</button>'
+    +'<button class="btn-pri" data-ordered disabled>按勾选顺序加入</button> <button data-any>不限班</button> '
     +'<button onclick="toggleClasses(\''+esc(cid)+'\','+idx+')" style="font-size:11px;padding:2px 8px">收起</button></span></div>'
     +cls.map(cl=>'<div class="course-item" style="padding:6px 0"><div><div style="font-size:12px;font-weight:500">'+esc(cl.extra&&cl.extra.jxb_mc?cl.extra.jxb_mc:'')+'</div>'
     +'<div class="c-meta" style="font-size:11px">'+(cl.teacher?'<span>'+esc(cl.teacher)+'</span>':'')+(cl.location?'<span>'+esc(cl.location)+'</span>':'')+'</div>'
     +(cl.time?'<div class="c-meta" style="font-size:11px"><span>'+esc(cl.time)+'</span></div>':'')
     +'<div class="c-meta" style="font-size:11px">'+(cl.is_full?'<span class="tag tag-full">已满</span>':'<span class="tag tag-ok">余 '+cl.remaining+'</span>')+'<span class="tag tag-info">'+esc(cl.selected)+'/'+esc(cl.capacity)+'</span></div></div>'
-    +'<div class="c-actions"><button class="btn-pri" onclick="grabClass(\''+esc(cid)+'\',\''+esc(cl.jxb_id)+'\',\''+esc(kk)+'\')" style="padding:3px 8px;font-size:11px">抢此班</button></div></div>').join('')
+    +'<div class="c-actions"><label><input type="checkbox" data-choice> <span>备选</span></label> <button class="btn-pri" data-single>仅此班</button></div></div>').join('')
+  const order=[];
+  const boxes=[...box.querySelectorAll('[data-choice]')];
+  const ordered=box.querySelector('[data-ordered]');
+  const add=opts=>addPlanItem(cid,(co&&co.name)||cid,kk,opts);
+  box.querySelector('[data-any]').onclick=()=>add({mode:'any'});
+  ordered.onclick=()=>add({mode:'ordered',choices:order.slice()});
+  boxes.forEach((input,i)=>{
+    const id=cls[i].jxb_id;
+    const single=input.closest('.c-actions').querySelector('[data-single]');
+    input.disabled=single.disabled=!id;
+    single.onclick=()=>add({mode:'single',target_jxb_id:id});
+    input.onchange=()=>{
+      if(input.checked)order.push(id);else order.splice(order.indexOf(id),1);
+      ordered.disabled=!order.length;
+      boxes.forEach((el,j)=>el.nextElementSibling.textContent=el.checked?'优先 '+(order.indexOf(cls[j].jxb_id)+1):'备选');
+    };
+  });
 }catch(e){box.innerHTML='<div class="empty">查询异常：'+esc(e.message)+'</div>'}}
 
 /* 缓存导出/导入（2026-09-14）：选课期结束前把列表导出留档，
-   期后仍可导入浏览、预先勾选期望课程（配合抢课队列，开放后自动提交）。 */
+   期后仍可导入浏览、预先勾选期望课程（仅用户明确启动后才监控）。 */
 async function exportCache(){
   try{
     const r=await fetch('/api/cache/export');const d=await r.json();
@@ -900,43 +919,89 @@ async function onCacheFile(inp){
   inp.value='';
 }
 
-/* 「抢此班」= 把**指定教学班**加入抢课队列（持续监控，有余量即提交），
-   而不是只提交一次 —— 2026-09-14 按用户反馈修正。
-   学期/轮次不传，由后端按当前选课学期自动填充（避免前端写死 2025/12）。 */
-async function grabClass(cid,jxbId,kk){
-  const co=((lastSearchData||{}).courses||[]).find(x=>(x.course_id||x.id)===cid);
-  const name=co?(co.name||cid):cid;
+async function taskPost(path,body){
+  const res=await fetch('/api/'+path,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
+  return res.json();
+}
+
+async function addPlanItem(course_id,course_name,kklxdm,choice){
   try{
-    const r=await fetch('/api/tasks/add',{method:'POST',headers:{'Content-Type':'application/json'},
-      body:JSON.stringify({course_id:cid,course_name:name,target_jxb_id:jxbId,interval:2.0,kklxdm:kk||'',...selectionPayload()})});
-    const d=await r.json();
-    logAdd(d.ok?('已加入抢课（指定班级 '+String(jxbId||'').slice(0,8)+'…）：'+name):('加入失败：'+(d.message||'')));
-    await refreshTasks();rerenderResults();
-  }catch(e){logAdd('加入异常：'+e.message)}
+    const d=await taskPost('tasks/add',{course_id,course_name,kklxdm,...choice,...selectionPayload()});
+    if(!d.ok)throw Error(d.message||'加入失败');
+    await refreshTasks(true);rerenderResults();
+  }catch(e){alert(e.message)}
 }
 
-async function addTask(id,name){
-  if(tasks.length>=10){alert('最多添加 10 个任务');return}
-  try{const r=await fetch('/api/tasks/add',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({course_id:id,course_name:name,target_jxb_id:'',interval:2.0,kklxdm:activeKklxdm,...selectionPayload()})});
-  const d=await r.json();if(d.ok){logAdd('加入抢课队列：'+name);await refreshTasks();rerenderResults()}else alert(d.message||'添加失败')}catch(e){alert(e.message)}
+async function removeTask(id){
+  try{
+    const d=await taskPost('tasks/remove',{course_id:id});
+    if(!d.ok)throw Error('移除失败');
+    await refreshTasks(true);rerenderResults();
+  }catch(e){alert(e.message)}
 }
 
-async function removeTask(id){try{await fetch('/api/tasks/remove',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({course_id:id})});logAdd('取消抢课');await refreshTasks();doSearch()}catch(e){}}
+function planKey(d){
+  if(!d.owner||!d.term.xnm||!d.term.xqm)throw Error('请先确认账号和学期');
+  return ['course-plan',d.owner,d.term.xnm,d.term.xqm].join('|');
+}
 
-async function refreshTasks(){try{const r=await fetch('/api/tasks');const d=await r.json();if(d.ok){tasks=d.tasks;renderTasks()}}catch(e){}}
+async function restorePlan(){
+  try{
+    const d=await refreshTasks();
+    const plan=JSON.parse(localStorage.getItem(planKey(d)));
+    if(!plan)throw Error('本浏览器没有该学期的计划');
+    if(!confirm('用本学期保存的计划替换当前队列？恢复不会启动监控。'))return;
+    const result=await taskPost('tasks/restore',{...plan,generation:d.term.generation});
+    if(!result.ok)throw Error(result.message);
+    await refreshTasks();rerenderResults();logAdd(result.message);
+  }catch(e){alert(e.message)}
+}
+
+let displayedPlan=null;
+async function refreshTasks(save=false){
+  try{
+    const d=await (await fetch('/api/tasks')).json();
+    if(!d.ok)throw Error('请重新登录');
+    tasks=d.tasks;monitoring=d.monitoring;renderTasks();updateMonUI();
+    displayedPlan={owner:d.owner,xnm:d.term.xnm,xqm:d.term.xqm,task_ids:tasks.map(t=>t.task_id)};
+    if(save){
+      const {xnm,xqm}=d.term;
+      const items=tasks.filter(t=>t.xnm===xnm&&t.xqm===xqm).map(t=>{
+        const base={course_id:t.course_id,course_name:t.course_name,kklxdm:t.kklxdm};
+        if(t.choices.length)return {...base,mode:'ordered',choices:t.choices};
+        return t.target_jxb_id?{...base,mode:'single',target_jxb_id:t.target_jxb_id}:{...base,mode:'any'};
+      });
+      if(items.length)localStorage.setItem(planKey(d),JSON.stringify({owner:d.owner,xnm,xqm,items}));
+      else localStorage.removeItem(planKey(d));
+    }
+    return d;
+  }catch(e){if(save)alert('队列已变更，本地计划保存失败：'+e.message);else logAdd(e.message)}
+}
 
 /* 任务列表每 3 秒轮询重渲染；用 openLogs 记住哪些日志面板是展开的，
    否则用户刚点开的日志会被下一次刷新收起（2026-09-14 用户反馈）。 */
 const openLogs=new Set();
 function trackLog(el){const id=el.dataset.tid;if(el.open)openLogs.add(id);else openLogs.delete(id)}
 
-function renderTasks(){const c=document.getElementById('taskList');if(!tasks.length){c.innerHTML='<div class="empty">暂未添加课程</div>';return}c.innerHTML=tasks.map(t=>{const s=t.status==='running'?'监控中':t.status==='success'?'已抢到':'已停止';const tid=esc(t.task_id||t.course_id||t.id);const lg=t.log||[];const logHtml=lg.length?('<details '+(openLogs.has(t.task_id)?'open':'')+' data-tid="'+tid+'" ontoggle="trackLog(this)" style="margin-top:4px"><summary style="font-size:11px;color:#888;cursor:pointer">抢课日志（'+lg.length+' 条，点击展开）</summary><div style="max-height:180px;overflow:auto;font-size:11px;color:#666;margin-top:4px;white-space:pre-wrap;line-height:1.5">'+lg.slice(-60).map(function(x){return esc(x)}).join('\n')+'</div></details>'):'';return'<div class="task-item"><div class="t-name">'+esc(t.course_name||t.name)+'</div><div class="t-meta">'+s+' | 学期 '+esc(t.xnm||'')+'/'+esc(t.xqm||'')+' | 班级 '+esc(t.target_jxb_id||'自动挑班')+' | 尝试 '+t.attempts+' 次 | '+esc(t.last_msg||'')+'</div>'+logHtml+'<button class="btn-red" onclick="removeTask(\''+esc(t.course_id||t.id)+'\')" style="padding:2px 6px;font-size:10px;margin-top:4px">取消抢课</button></div>'}).join('')}
+function renderTasks(){const c=document.getElementById('taskList');if(!tasks.length){c.innerHTML='<div class="empty">暂未添加课程</div>';return}c.innerHTML=tasks.map(t=>{const s=t.status==='running'?'监控中':t.status==='success'?'已抢到':t.status==='idle'?'待启动':'已停止';const tid=esc(t.task_id||t.course_id||t.id);const lg=t.log||[];const logHtml=lg.length?('<details '+(openLogs.has(t.task_id)?'open':'')+' data-tid="'+tid+'" ontoggle="trackLog(this)" style="margin-top:4px"><summary style="font-size:11px;color:#888;cursor:pointer">抢课日志（'+lg.length+' 条，点击展开）</summary><div style="max-height:180px;overflow:auto;font-size:11px;color:#666;margin-top:4px;white-space:pre-wrap;line-height:1.5">'+lg.slice(-60).map(function(x){return esc(x)}).join('\n')+'</div></details>'):'';return'<div class="task-item"><div class="t-name">'+esc(t.course_name||t.name)+'</div><div class="t-meta">'+s+' | 学期 '+esc(t.xnm||'')+'/'+esc(t.xqm||'')+' | 班级 '+esc(t.choices.length?t.choices.join(' → '):t.target_jxb_id||'不限班')+' | 尝试 '+t.attempts+' 次 | '+esc(t.last_msg||'')+'</div>'+logHtml+'<button class="btn-red" data-remove="'+esc(t.course_id)+'" style="padding:2px 6px;font-size:10px;margin-top:4px">移出计划</button></div>'}).join('');c.querySelectorAll('[data-remove]').forEach(b=>b.onclick=()=>removeTask(b.dataset.remove))}
 
 function logAdd(msg){const box=document.getElementById('logBox');const ts=new Date().toLocaleTimeString();box.innerHTML+='<div>['+ts+'] '+esc(msg)+'</div>';if(box.children.length>60)box.removeChild(box.firstChild);box.scrollTop=box.scrollHeight}
 
 /* 启动前强制风险确认（借鉴 cookie9 accept-risk）：确认一次后本页面内不再重复弹窗，
    后端会话级标记为准，重新登录后须再次确认 */
-async function startMon(){if(!riskAccepted){if(!confirm(GRAB_RISK_TEXT))return;try{const ar=await fetch('/api/grab/accept-risk',{method:'POST'});const ad=await ar.json();if(!ad.ok){alert(ad.error||'风险确认失败');return}riskAccepted=true}catch(e){alert(e.message);return}}try{const r=await fetch('/api/monitor/start',{method:'POST'});const d=await r.json();if(d.ok){monitoring=true;logAdd('自助抢课已启动');updateMonUI()}else if(d.error==='risk_not_accepted'){riskAccepted=false;alert(d.message||'请先确认抢课风险提示')}else alert(d.message||'启动失败')}catch(e){alert(e.message)}}
+async function startMon(){if(!riskAccepted){if(!confirm(GRAB_RISK_TEXT))return;try{const ar=await fetch('/api/grab/accept-risk',{method:'POST'});const ad=await ar.json();if(!ad.ok){alert(ad.error||'风险确认失败');return}riskAccepted=true}catch(e){alert(e.message);return}}
+  try{
+    const phase=document.getElementById('targetPhase').value;
+    const plan={...displayedPlan,phase};
+    let d=await taskPost('monitor/start',plan);
+    if(Number.isInteger(d.confirmation)){
+      if(!confirm('教务入口已开放，但无法识别阶段。请先在教务核实第'+phase+'阶段确已开放。确认后每门仅检查一次，有余量会提交。继续？'))return;
+      d=await taskPost('monitor/start',{...plan,confirmation:d.confirmation});
+    }
+    if(!d.ok){if(d.error==='risk_not_accepted')riskAccepted=false;throw Error(d.message||'启动失败')}
+    logAdd(d.message+'，目标第'+phase+'阶段');await refreshTasks();
+  }catch(e){alert(e.message)}
+}
 
 async function stopMon(){try{await fetch('/api/monitor/stop',{method:'POST'});monitoring=false;logAdd('自助抢课已停止');updateMonUI()}catch(e){}}
 

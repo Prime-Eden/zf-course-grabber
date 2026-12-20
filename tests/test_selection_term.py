@@ -28,6 +28,15 @@ def prime_context(manager, term=('2026', '3')):
         manager._init_selection(force=True)
 
 
+def prime_monitor(manager, term=('2026', '3')):
+    if manager.session is None:
+        manager.session = SimpleNamespace(student_info={})
+    manager.session.username = 'offline'
+    manager.risk_accepted = True
+    manager.session.student_info.setdefault('xklcmc', '第二阶段')
+    prime_context(manager, term)
+
+
 class SelectionTermTests(unittest.TestCase):
     def setUp(self):
         self.index = inputs(xkxnm='2030', xkxqm='1', iskxk='1') + (
