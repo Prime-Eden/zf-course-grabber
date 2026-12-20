@@ -27,7 +27,7 @@ class MonitorScheduleTests(unittest.TestCase):
     def advance(self, seconds):
         self.clock += seconds
 
-    def run_one_cycle(self, n=1, duration=0.12, interval=0.5):
+    def run_one_cycle(self, n=1, duration=0.12, interval=0.1):
         for i in range(n):
             cid = str(i)
             self.manager.add_course(cid, kklxdm='10', interval=interval)
@@ -52,16 +52,25 @@ class MonitorScheduleTests(unittest.TestCase):
 
     def test_queue_and_response_are_not_added_to_period(self):
         courses._xk_last[0] = self.clock
-        self.assertAlmostEqual(self.run_one_cycle(), .38)
-        self.assertAlmostEqual(self.clock, 100.42)
+        self.assertAlmostEqual(self.run_one_cycle(duration=.04), .06)
+        self.assertAlmostEqual(self.clock, 100.14)
         self.session._req.assert_called_once()
+
+    def test_explicit_slower_interval_is_preserved(self):
+        self.assertAlmostEqual(self.run_one_cycle(interval=.5), .38)
+
+    def test_two_courses_share_read_budget(self):
+        self.assertAlmostEqual(self.run_one_cycle(n=2), .08)
 
     def test_three_courses_share_read_budget(self):
-        self.assertAlmostEqual(self.run_one_cycle(n=3), .78)
+        self.assertAlmostEqual(self.run_one_cycle(n=3), .18)
 
     def test_slow_response_skips_missed_ticks(self):
-        self.assertAlmostEqual(self.run_one_cycle(duration=1.2), .3)
+        self.assertEqual(self.run_one_cycle(duration=1.23), 0)
         self.session._req.assert_called_once()
+
+    def test_response_just_over_period_does_not_wait_for_another_tick(self):
+        self.assertEqual(self.run_one_cycle(duration=.12), 0)
 
     def test_throttle_keeps_retry_backoff_and_poll_cooldown(self):
         self.session._req.side_effect = lambda *a, **kw: '系统繁忙'
@@ -82,7 +91,7 @@ class MonitorScheduleTests(unittest.TestCase):
 
         with patch.object(courses, '_xk_sem', permits), patch.object(courses.time, 'sleep', during_wait):
             with courses.xk_gate():
-                self.assertAlmostEqual(self.clock, 100.3)
+                self.assertAlmostEqual(self.clock, 100.1)
 
     def test_waiting_refresh_is_shared_and_does_not_shorten_write_lifetime(self):
         self.session.student_info['xklcmc'] = '第一阶段'
@@ -102,6 +111,32 @@ class MonitorScheduleTests(unittest.TestCase):
         self.advance(.25)
         self.assertFalse(self.manager._context_current(context, write=True))
 
+    def test_waiters_notice_shared_opening_without_another_request(self):
+        self.session.student_info['xklcmc'] = '第一阶段'
+        prime_monitor(self.manager)
+        self.manager.add_course('C', kklxdm='10')
+        self.manager.start_task('C')
+        run = self.manager._stop_events['C']
+        self.manager.selection_state = 'refreshing'
+        self.manager._selection_generation += 1
+        waits = []
+
+        def wait(seconds):
+            waits.append(seconds)
+            self.advance(seconds)
+            if len(waits) == 2:
+                self.session.student_info['xklcmc'] = '第二阶段'
+                prime_monitor(self.manager)
+            return len(waits) > 2
+
+        self.session._req.return_value = '[]'
+        with patch.object(run, 'wait', wait):
+            self.manager._watch_loop('C', run)
+        self.assertEqual(waits[:2], [0, .1])
+        self.session._req.assert_called_once()
+        self.assertIn(courses.XK_CLASSES, self.session._req.call_args.args[0])
+        self.assertEqual(self.manager.tasks['C'].attempt_count, 1)
+
     def test_api_interval_default_and_lower_bound(self):
         sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'course_grabber'))
         self.addCleanup(sys.path.pop, 0)
@@ -109,11 +144,11 @@ class MonitorScheduleTests(unittest.TestCase):
             import app
         client = app.app.test_client()
         with patch.object(app, '_cm', return_value=(self.session, self.manager)):
-            for interval in (None, .499, .5, .75, 1.0, 2.0):
+            for interval in (None, .099, .1, .499, .5, .75, 1.0, 2.0):
                 data = dict(course_id=str(interval), mode='any', kklxdm='10')
                 if interval is not None:
                     data['interval'] = interval
                 result = client.post('/api/tasks/add', json=data).get_json()
-                self.assertEqual(result['ok'], interval != .499)
+                self.assertEqual(result['ok'], interval != .099)
                 if result['ok']:
-                    self.assertEqual(self.manager.tasks[str(interval)].interval, interval or .5)
+                    self.assertEqual(self.manager.tasks[str(interval)].interval, interval or .1)

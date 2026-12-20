@@ -67,8 +67,8 @@ NODATA_MESSAGE = "对不起，当前不属于选课阶段"
 XK_MAX_CONCURRENT = 2
 SELECTION_REFRESH_INTERVAL = 30
 OPENING_REFRESH_INTERVAL = 0.75  # 等待阶段时共享入口和补头两次读，独立于写入资格有效期
-MONITOR_MIN_INTERVAL = 0.5
-XK_MIN_INTERVAL = 0.30   # 秒
+XK_MIN_INTERVAL = 0.10   # 暂定的本地读间隔（秒），待第一阶段实测
+MONITOR_MIN_INTERVAL = XK_MIN_INTERVAL
 XK_MAX_RETRY = 2         # 仅查询遇到网络异常或限流时重试
 XK_TIMEOUT = 10          # ponytail: 抢课场景宁可快速失败重试，不要长阻塞
 
@@ -1113,9 +1113,12 @@ class CourseManager:
             active = sum(t.status == TaskStatus.RUNNING for t in self.tasks.values())
             period = max(task.interval, active * XK_MIN_INTERVAL)
             elapsed = time.perf_counter() - run.read_started
-            # 跨过的整周期直接丢弃，不补发。
-            return period - elapsed % period
+            # 每课只有一个轮询线程。慢响应已耗尽本周期时直接查最新余量，不补历史轮次。
+            return max(0.0, period - elapsed)
         if run.active_round is None:
+            # 其他任务正在刷新共享入口，只复查本地快照，不再等一个入口周期。
+            if self.selection_state == 'refreshing':
+                return MONITOR_MIN_INTERVAL
             age = self._now() - self._last_selection_refresh
             if 0 <= age < OPENING_REFRESH_INTERVAL:
                 return OPENING_REFRESH_INTERVAL - age
@@ -1183,6 +1186,8 @@ class CourseManager:
         monitor = isinstance(stop_event, MonitorRun)
         self._refresh_selection_if_due(waiting=monitor and stop_event.active_round is None)
         context = self._selection_context
+        if monitor and self.selection_state == 'refreshing':
+            return {**cancelled, 'context_changed': True}
         if (not self._context_current(context, write=True) or
                 (task is not None and self._selection_key(task.xnm, task.xqm, '')[:2] != context['term'])):
             return {'grabbed': False, 'summary': '当前学期或轮次尚未确认，等待刷新'}
