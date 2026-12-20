@@ -71,7 +71,7 @@ class SelectionTermTests(unittest.TestCase):
         self.head = inputs(xkxnm='2030', rwlx='1', xklc='2', isinxksj='1')
         self.manager._init_selection(force=True)
         self.assertFalse(self.manager.xnm)
-        self.assertTrue(self.manager.confirm_term('2030', '1')[0])
+        self.assertTrue(self.manager.confirm_term('2030', '1', self.manager._selection_generation)[0])
         self.assertEqual((self.manager.xnm, self.manager.xqm), ('2030', '3'))
         self.assertEqual(self.manager.get_status()['term']['source'], 'manual')
 
@@ -153,7 +153,7 @@ class SelectionTermTests(unittest.TestCase):
         try:
             self.assertTrue(entered.wait(3))
             self.manager._init_selection(force=True)
-            self.assertTrue(self.manager.confirm_term('2030', '3')[0])
+            self.assertTrue(self.manager.confirm_term('2030', '3', self.manager._selection_generation)[0])
             context = self.manager._selection_context
         finally:
             release.set()
@@ -210,10 +210,10 @@ class SelectionTermTests(unittest.TestCase):
 
     def test_confirmation_cannot_override_unambiguous_entry_term_or_round_authority(self):
         self.manager._init_selection(force=True)
-        self.assertFalse(self.manager.confirm_term('2031', '12')[0])
+        self.assertFalse(self.manager.confirm_term('2031', '12', self.manager._selection_generation)[0])
         self.head = inputs(xkxnm='2030', rwlx='', xklc='')
         self.manager._init_selection(force=True)
-        self.assertTrue(self.manager.confirm_term('2030', '3')[0])
+        self.assertTrue(self.manager.confirm_term('2030', '3', self.manager._selection_generation)[0])
         self.assertNotEqual(self.manager._submit_select('C1', {})['flag'], '1')
         self.assertFalse(any('xkBc' in path for path, _ in self.calls))
 
@@ -237,6 +237,53 @@ class SelectionTermTests(unittest.TestCase):
         record = self.manager.get_status()['writes'][0]
         self.assertEqual((record['write_id'], record['xnm'], record['state']),
                          (selected['write_id'], '2030', 'success'))
+
+    def test_confirmation_requires_displayed_generation(self):
+        sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'course_grabber'))
+        self.addCleanup(sys.path.pop, 0)
+        with patch('builtins.open', mock_open(read_data='offline-test-key')):
+            import app as app_module
+        client = app_module.app.test_client()
+        complete = self.head
+        self.head = inputs(xkxnm='2030', rwlx='1', xklc='2')
+        self.manager._init_selection(force=True)
+        old = self.manager.get_status()['term']['generation']
+        with patch.object(app_module, '_cm', return_value=(SimpleNamespace(), self.manager)):
+            for head in (complete, self.head):
+                self.head = head
+                self.manager._init_selection(force=True)
+                current = self.manager.get_status()['term']
+                for extra in ({}, {'generation': old}):
+                    with self.subTest(source=current['source'], extra=extra):
+                        payload = {'xnm': '2030', 'xqm': '1', **extra}
+                        self.assertFalse(client.post('/api/selection/term', json=payload).get_json()['ok'])
+                        self.assertEqual(self.manager.get_status()['term'], current)
+            payload['generation'] = current['generation']
+            self.assertTrue(client.post('/api/selection/term', json=payload).get_json()['ok'])
+
+    def test_gate_expiry_before_and_after_commit(self):
+        for drop in (False, True):
+            for wait in (90, 29):
+                with self.subTest(drop=drop, wait=wait), patch.object(self.manager, '_now', return_value=100) as clock:
+                    prime_context(self.manager)
+                    def send(*args, **kwargs):
+                        clock.return_value = 200
+                        raise TimeoutError()
+                    request = self.manager.session._req = Mock(side_effect=send)
+                    with patch.object(courses, 'xk_gate') as gate:
+                        gate.return_value.__enter__.side_effect = lambda: setattr(clock, 'return_value', 100 + wait)
+                        cid = f'C{drop}{wait}'
+                        result = (self.manager.drop_course('J1', cid) if drop else
+                                  self.manager._submit_select(cid, {'jxb_id': 'J1'}))
+                    records = [r for r in self.manager.get_status()['writes'] if r['course_id'] == cid]
+                    if wait == 90:
+                        request.assert_not_called()
+                        self.assertEqual(result['err'], 'cancelled')
+                        self.assertEqual(records, [])
+                    else:
+                        request.assert_called_once()
+                        self.assertEqual(records[0]['state'], 'unknown')
+                        self.assertEqual(records[0]['write_id'], result['write_id'])
 
     def test_routes_reject_old_page_generation_without_writing(self):
         self.manager._init_selection(force=True)

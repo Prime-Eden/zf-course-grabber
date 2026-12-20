@@ -650,10 +650,10 @@ function selectionPayload(){
   if(!lastSearchData||!lastSearchData.term)throw new Error('请先查询当前目标学期课程');
   return {...lastSearchData.term,generation:lastSearchData.generation};
 }
-async function confirmSelectionTerm(){
+async function confirmSelectionTerm(generation){
   const xnm=prompt('确认选课目标学年（四位起始年）：');if(xnm===null)return;
   const xqm=prompt('确认目标学期（1 或 2）：');if(xqm===null)return;
-  const r=await fetch('/api/selection/term',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({xnm,xqm})});
+  const r=await fetch('/api/selection/term',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({xnm,xqm,generation})});
   const d=await r.json();alert(d.message||'确认失败');if(!d.ok)return;
   healthCache={ts:0,data:null};const h=await getHealth(false);renderHealthStrip(h);categories=h.categories||[];renderCatTabs();doSearch();
 }
@@ -674,8 +674,10 @@ function renderHealthStrip(h){
   el.className='health-strip '+cls;
   el.innerHTML='<span>'+esc(txt)+'</span>'+
     (extra.length?'<span class="hs-meta">'+extra.join(' · ')+'</span>':'')+
-    '<button class="hs-refresh" onclick="confirmSelectionTerm()">确认目标学期</button>'+
+    '<button class="hs-refresh" id="confirmTerm">确认目标学期</button>'+
     '<button class="hs-refresh" onclick="refreshAll()">刷新状态</button>';
+  const generation=h.term?.generation;
+  el.querySelector('#confirmTerm').onclick=()=>confirmSelectionTerm(generation);
   el.classList.remove('hidden');
 }
 

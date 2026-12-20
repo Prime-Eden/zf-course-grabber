@@ -64,6 +64,7 @@ NODATA_MESSAGE = "对不起，当前不属于选课阶段"
 # 选课请求闸门：并发上限 + 最小间隔，防止多任务轮询打爆教务接口。
 # ponytail: 单进程内存闸门即可；需要跨进程时再换文件锁/redis。
 XK_MAX_CONCURRENT = 2
+SELECTION_REFRESH_INTERVAL = 30
 XK_MIN_INTERVAL = 0.30   # 秒
 XK_MAX_RETRY = 2         # 仅查询遇到网络异常或限流时重试
 XK_TIMEOUT = 10          # ponytail: 抢课场景宁可快速失败重试，不要长阻塞
@@ -412,7 +413,7 @@ class CourseManager:
             generation = self._selection_generation
             self._initialized = False
             self._pending_context = None
-            self._last_selection_refresh = self._now()
+            started = self._last_selection_refresh = self._now()
             self.selection_open = False
             self.selection_state = 'refreshing'
         ok, response, err = self._xk_req(_xk_url(XK_INDEX) + '&layout=default', method='GET')
@@ -456,6 +457,7 @@ class CourseManager:
         opened = (index.get('iskxk') == '1' and NODATA_MESSAGE not in response
                   and head.get('isinxksj', '1') == '1')
         context = {'generation': generation, 'term': term, 'fields': fields, 'categories': categories,
+                   'started': started,
                    'open': opened, 'ready': bool(head_ok and fields.get('rwlx') and fields.get('xklc') and opened),
                    'source': 'entry' if term else 'confirmation_required'}
         with self._task_lock:
@@ -487,13 +489,15 @@ class CourseManager:
         self.selection_message = ('请确认目标学年学期' if not term else
                                   '选课上下文已刷新' if context['ready'] else '轮次或开放证据不足，禁止提交')
 
-    def confirm_term(self, xnm, xqm):
+    def confirm_term(self, xnm, xqm, expected_generation=None):
         term = self._evidence_term({'xkxnm': xnm, 'xkxqm': xqm})
         if term is None:
             return False, '请输入四位学年和第1或第2学期'
         with self._task_lock:
             pending = self._pending_context
-            if pending is None or pending['generation'] != self._selection_generation:
+            if (type(expected_generation) is not int or pending is None
+                    or expected_generation != pending['generation']
+                    or expected_generation != self._selection_generation):
                 return False, '请先刷新入口再确认学期'
             if pending['term'] is not None and term != pending['term']:
                 return False, '本次入口已明确其他学期，请刷新核对，不可借确认覆盖'
@@ -506,7 +510,8 @@ class CourseManager:
     def _context_current(self, context, write=False):
         return (context is not None and context is self._selection_context
                 and context['generation'] == self._selection_generation and context['term'] is not None
-                and (not write or context['ready']))
+                and (not write or (context['ready'] and
+                                   0 <= self._now() - context['started'] < SELECTION_REFRESH_INTERVAL)))
 
     def _read_context(self):
         if self._selection_context is None:
@@ -525,7 +530,7 @@ class CourseManager:
 
     def _refresh_selection_if_due(self):
         with self._task_lock:
-            if self._now() - self._last_selection_refresh < 30:
+            if 0 <= self._now() - self._last_selection_refresh < SELECTION_REFRESH_INTERVAL:
                 return
             self._last_selection_refresh = self._now()
         self._init_selection(force=True)

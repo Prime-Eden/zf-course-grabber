@@ -245,7 +245,7 @@ def api_selection_term():
     if not cm:
         return jsonify({'ok': False, 'error': 'Not logged in'})
     d = request.get_json(silent=True) or {}
-    ok, message = cm.confirm_term(d.get('xnm'), d.get('xqm'))
+    ok, message = cm.confirm_term(d.get('xnm'), d.get('xqm'), d.get('generation'))
     return jsonify({'ok': ok, 'message': message, 'term': cm.get_status()['term']})
 
 @app.route('/api/search', methods=['POST'])
