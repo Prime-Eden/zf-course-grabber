@@ -2,6 +2,7 @@
 import contextlib
 import json, re, time, threading, random
 from dataclasses import dataclass, field
+from email.utils import parsedate_to_datetime
 from enum import Enum
 from uuid import uuid4
 from typing import Literal
@@ -195,13 +196,30 @@ def _write_status(receipt):
     return ok if isinstance(ok, bool) else None
 
 
+def _retry_after(value):
+    """Retry-After 可以是秒数或带时区的 HTTP 日期。"""
+    value = str(value or '').strip()
+    if not value:
+        return 0
+    try:
+        if re.fullmatch(r'[0-9]+', value):
+            return float(value)
+        target = parsedate_to_datetime(value)
+        return max(0, target.timestamp() - time.time()) if target.tzinfo else 0
+    except (TypeError, ValueError, OverflowError, OSError):
+        return 0
+
+
 def _write_error(err, detail=None):
+    if err == 'cooldown':
+        return {'err': err, 'msg': '教务平台限流冷却中，未发送请求'}
     if err == 'cancelled':
         return {'err': err, 'msg': '操作已取消，未发送请求'}
     reason = detail or {
         'network': '网络异常',
         'throttle': '教务系统限流',
         'session': '会话已过期，请重新登录',
+        'verification': '教务拒绝访问或要求验证，请到官网核实',
     }.get(err, '未收到有效回执')
     return {'err': err, 'outcome_unknown': True,
             'msg': f'{reason}，操作结果未知，请先复核已选列表'}
@@ -339,6 +357,7 @@ class CourseManager:
         self._selection_context = None
         self._pending_context = None
         self._last_selection_refresh = 0.0
+        self._cooldown_until = 0.0
         # 选课期状态（供上层区分"没开放"和"接口坏了"，不再静默返回空）
         self.selection_open = False
         self.selection_state = ''        # open / not_open / session / throttle / network
@@ -382,50 +401,95 @@ class CourseManager:
     @staticmethod
     def _looks_throttled(text):
         return isinstance(text, str) and any(
-            k in text for k in ('访问过于频繁', '操作过于频繁', '系统繁忙', '请稍后再试')
+            k in text for k in ('访问过于频繁', '操作过于频繁', '请求过于频繁', '提交过于频繁',
+                                '请求频率过高', '系统繁忙', '请稍后再试', 'Too Many Requests')
         )
 
-    def _xk_req(self, path, method="POST", data=None, expect_json=False, urgent=False,
-                  *, operation: Literal['read', 'write'] = 'read', stop_event=None, before_send=None):
-        """选课链路统一请求入口：限流 + 退避重试 + 错误分类。
+    def _platform_response(self, path, method, data, expect_json):
+        """读写共用的响应分类，返回正文、错误类别和平台指定的等待秒数。"""
+        try:
+            text = self.session._req(path, method=method, data=data)
+        except Exception as exc:
+            response = getattr(exc, 'response', None)
+            status = getattr(response, 'status_code', None)
+            if status in (429, 503):
+                headers = getattr(response, 'headers', {}) or {}
+                return None, 'throttle', _retry_after(headers.get('Retry-After'))
+            return None, {401: 'session', 403: 'verification'}.get(status, 'network'), 0
 
-        查询可退避重试，写入至多发送一次。urgent 只影响排队。
-        返回 (ok, payload, err_kind)，cancelled 表示发送前已取消。
-        """
-        retries = XK_MAX_RETRY if operation == 'read' else 0
-        for attempt in range(retries + 1):
+        payload = text
+        invalid_json = False
+        if isinstance(text, str) and (expect_json or text.lstrip().startswith(('{', '"'))):
             try:
-                with xk_gate(urgent=urgent):
+                payload = json.loads(text)
+            except ValueError:
+                # 非 JSON 的登录页、验证页和限流提示仍需先分类。
+                invalid_json = True
+        message = payload if isinstance(payload, str) else text
+        if isinstance(payload, dict):
+            message = payload.get('msg') or payload.get('message') or text
+        if self._looks_logged_out(message):
+            return None, 'session', 0
+        if isinstance(message, str) and any(k in message for k in (
+            '请完成人机验证', '请完成安全验证', '请输入验证码', '访问被拒绝'
+        )):
+            return None, 'verification', 0
+        if self._looks_throttled(message):
+            return None, 'throttle', 0
+        if expect_json and invalid_json:
+            return text, 'invalid_response', 0
+        return payload if expect_json else text, '', 0
+
+    def _stop_for_access_check(self, reason):
+        with self._task_lock:
+            message = ('教务会话已失效，请重新登录' if reason == 'session'
+                       else '教务拒绝访问或要求验证，请到官网核实后重新启动')
+            self._selection_generation += 1
+            self._initialized = self.selection_open = False
+            self.selection_state = reason
+            self.selection_message = message
+            self._phase_prompt = None
+            for cid, task in self.tasks.items():
+                if task.status == TaskStatus.RUNNING:
+                    self.stop_task(cid)
+                    task.last_message = message + '，如已发起选课请人工复核'
+                    task.add_log(task.last_message)
+
+    def _xk_req(self, path, method="POST", data=None, expect_json=False, urgent=False,
+                *, operation: Literal['read', 'write'] = 'read', stop_event=None, before_send=None,
+                retry=True):
+        """选课会话共享平台冷却。写入至多发送一次，cooldown 表示尚未发送。"""
+        retries = XK_MAX_RETRY if operation == 'read' and retry else 0
+        paused = 'cooldown' if operation == 'write' else 'throttle'
+        for attempt in range(retries + 1):
+            if time.perf_counter() < self._cooldown_until:
+                return False, None, paused
+            with xk_gate(urgent=urgent):
+                # 排队期间另一门课可能收到限流。复查和发送承诺共用短锁。
+                with self._task_lock:
+                    if time.perf_counter() < self._cooldown_until:
+                        return False, None, paused
                     if before_send is not None and not before_send():
                         return False, None, 'cancelled'
-                    # 排队期间任务可能已停止或重启，只检查本轮传入的原事件。
                     if before_send is None and stop_event is not None and stop_event.is_set():
                         return False, None, 'cancelled'
-                    text = self.session._req(path, method=method, data=data)
-            except Exception as exc:
-                # session._req 对 HTTP 错误先调用 raise_for_status()。
-                status = getattr(getattr(exc, 'response', None), 'status_code', None)
-                if status == 401:
-                    return False, None, 'session'
-                text = None
-                err = 'throttle' if status == 429 else 'network'
-            else:
-                if self._looks_logged_out(text):
-                    return False, text, 'session'
-                if self._looks_throttled(text):
-                    err = 'throttle'
-                elif not expect_json:
+                text, err, retry_after = self._platform_response(path, method, data, expect_json)
+                if not err:
                     return True, text, ''
-                else:
-                    try:
-                        return True, json.loads(text), ''
-                    except (TypeError, ValueError):
-                        return False, text, 'network'
-
-            if attempt == retries:
-                return False, text, err
-            delay, jitter = (1.0, 0.3) if err == 'throttle' else (0.5, 0.2)
-            time.sleep(delay * (2 ** attempt) + random.uniform(0, jitter))
+                if err == 'invalid_response':
+                    return False, text, 'network'
+                if err in ('session', 'verification'):
+                    self._stop_for_access_check(err)
+                    return False, None, err
+                delay, jitter = (1.0, 0.3) if err == 'throttle' else (0.5, 0.2)
+                wait = delay * (2 ** attempt) + random.uniform(0, jitter)
+                if err == 'throttle':
+                    with self._task_lock:
+                        until = time.perf_counter() + max(wait, retry_after)
+                        self._cooldown_until = max(self._cooldown_until, until)
+            if retry_after or attempt == retries:
+                return False, None, err
+            time.sleep(wait)
 
     # -- Init / page context --
 
@@ -571,6 +635,8 @@ class CourseManager:
 
     def _refresh_selection_if_due(self, *, waiting=False):
         with self._task_lock:
+            if time.perf_counter() < self._cooldown_until:
+                return
             interval = OPENING_REFRESH_INTERVAL if waiting else SELECTION_REFRESH_INTERVAL
             if self.selection_state == 'refreshing' or 0 <= self._now() - self._last_selection_refresh < interval:
                 return
@@ -587,11 +653,10 @@ class CourseManager:
         if (not self._context_current(context) or
                 self._selection_key(xnm or term[0], xqm or term[1], '')[:2] != term):
             return {'courses': [], 'error': '目标学期已变化，请刷新后重查'}
-        try:
-            data = self.session._req('/xsxk/zzxkyzb_cxZzxkYzbChoosedDisplay.html?gnmkdm=N253512',
-                method='POST', data={'xkxnm': term[0], 'xkxqm': term[1]}, expect_json=True)
-        except Exception as exc:
-            return {'courses': [], 'error': str(exc)}
+        ok, data, err = self._xk_req('/xsxk/zzxkyzb_cxZzxkYzbChoosedDisplay.html?gnmkdm=N253512',
+            data={'xkxnm': term[0], 'xkxqm': term[1]}, expect_json=True, retry=False)
+        if not ok:
+            return {'courses': [], 'error': err}
         if not self._context_current(context):
             return {'courses': [], 'error': '查询期间目标上下文已变化'}
         if not isinstance(data, list):
@@ -651,14 +716,15 @@ class CourseManager:
             kspage = (w - 1) * BLOCK_WINDOW_SIZE + 1
             jspage = w * BLOCK_WINDOW_SIZE
             try:
-                payload = self.session._req(
+                ok, payload, err = self._xk_req(
                     f"{XK_DISPLAY}?gnmkdm={GNMKDM}", method="POST",
-                    data=self._list_payload(kk, kspage, jspage, context), expect_json=True)
+                    data=self._list_payload(kk, kspage, jspage, context), expect_json=True, retry=False)
+                if not ok:
+                    break
                 result = self._parse_list(payload)
                 if sample and w == 1:
                     sample_payload = payload
             except Exception as e:
-                # 会话过期/限流页/网络错误都会走到这里（_req 抛异常或非 JSON）
                 err = f"{type(e).__name__}: {e}"
                 break
             rows_w = result.get("courses") or []
@@ -1181,7 +1247,9 @@ class CourseManager:
                 task.attempt_count += 1
                 task.last_checked_at = self._now()
                 task.last_result = result.get("summary", "")
-                if result.get("outcome_unknown") or (stop_event.confirmation is not None and not result.get("grabbed")):
+                delay = max(delay, min(self._cooldown_until - time.perf_counter(), threading.TIMEOUT_MAX))
+                if (result.get('stop_monitor') or result.get('outcome_unknown')
+                        or (stop_event.confirmation is not None and not result.get('grabbed'))):
                     self.stop_task(course_id)
                     task.last_message = task.last_result
                     task.add_log(task.last_message)
@@ -1206,6 +1274,8 @@ class CourseManager:
         if stop_event is not None and stop_event.is_set():
             return cancelled
         monitor = isinstance(stop_event, MonitorRun)
+        if time.perf_counter() < self._cooldown_until:
+            return {'grabbed': False, 'summary': '教务平台限流，已暂停查询和提交', 'read_error': True}
         self._refresh_selection_if_due(waiting=monitor and stop_event.active_round is None)
         context = self._selection_context
         if monitor and self.selection_state == 'refreshing':
@@ -1293,6 +1363,7 @@ class CourseManager:
         if "冲突" in str(msg) or "conflict" in str(msg).lower():
             return {
                 "grabbed": False,
+                "stop_monitor": True,
                 "summary": "时间冲突",
                 "log": f"选课失败：{msg}",
                 "raw": str(select_payload),
@@ -1300,6 +1371,7 @@ class CourseManager:
         if "过期" in str(msg) or "login" in str(msg).lower() or "slogin" in str(msg).lower():
             return {
                 "grabbed": False,
+                "stop_monitor": True,
                 "summary": "会话可能过期",
                 "log": f"选课失败：{msg}",
                 "raw": str(select_payload),
@@ -1311,11 +1383,12 @@ class CourseManager:
         # 历史上这里把它解释为「非选课期」，是**被漏 gnmkdm 的 bug 污染的结论**。
         # 现在 URL 已修（_xk_url），再出现此文案时更可能是"已选过"或"确无资格"，
         # 故改为如实报告并提示复核，不再断言周期问题。
-        if "无操作权限" in str(msg) or "不属于选课" in str(msg):
+        if any(reason in str(msg) for reason in ('无操作权限', '不属于选课', '不在选课时间', '已选过该课')):
             return {
                 "grabbed": False,
-                "summary": "教务拒绝（已选过 / 无该课资格）",
-                "log": f"教务拒绝了提交：{msg}（请核对是否已选过该课）",
+                "stop_monitor": True,
+                "summary": "教务拒绝，请核对开放时间、资格和已选课程",
+                "log": f"教务拒绝了提交：{msg}",
                 "raw": str(select_payload),
             }
         return {
@@ -1815,6 +1888,8 @@ class CourseManager:
                 out["message"] = "登录状态已失效，请重新登录"
             elif kind == "throttle":
                 out["message"] = "教务系统请求过于频繁，请稍候重试"
+            elif kind == "verification":
+                out["message"] = self.selection_message
             elif kind == "not_open":
                 out["message"] = self.selection_message or NODATA_MESSAGE
             else:

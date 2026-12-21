@@ -1,10 +1,11 @@
+import json
 import unittest
 from threading import Event
 from types import SimpleNamespace
 from unittest.mock import Mock, call, patch
 
 from course_grabber import courses
-from tests.test_selection_term import prime_context
+from tests.test_selection_term import prime_context, prime_monitor
 
 
 class RequestPolicyTests(unittest.TestCase):
@@ -17,8 +18,121 @@ class RequestPolicyTests(unittest.TestCase):
         sleep = patch.object(courses.time, 'sleep')
         self.gate = gate.start()
         self.sleep = sleep.start()
+        self.clock = 100.0
+        timer = patch.object(courses.time, 'perf_counter', lambda: self.clock)
+        timer.start()
+        self.addCleanup(timer.stop)
+        self.sleep.side_effect = self.advance
         self.addCleanup(gate.stop)
         self.addCleanup(sleep.stop)
+
+    def advance(self, seconds):
+        self.clock += seconds
+
+    @staticmethod
+    def limited(status=429, after='15'):
+        exc = OSError()
+        exc.response = SimpleNamespace(status_code=status, headers={'Retry-After': after})
+        return exc
+
+    def test_server_cooldown_covers_other_courses_catalog_and_unsent_writes(self):
+        self.request.side_effect = [self.limited(), '[]']
+        self.assertEqual(self.manager._fetch_class_list('A')['error'], 'throttle')
+        self.advance(14)
+        self.assertEqual(self.manager._fetch_class_list('B')['error'], 'throttle')
+        self.assertTrue(self.manager.get_selected_courses()['error'])
+        self.assertTrue(self.manager._fetch_block_rows('10')[1])
+        for result in (self.manager._submit_select('B', {'jxb_id': 'J'}),
+                       self.manager.drop_course('J', 'B')):
+            self.assertIn('未发送', result['msg'])
+            self.assertFalse(result.get('outcome_unknown'))
+        self.assertFalse(self.manager.get_status()['writes'])
+        self.request.assert_called_once()
+        self.sleep.assert_not_called()
+        self.advance(1)
+        self.assertEqual(self.manager._fetch_class_list('B'), {'classes': []})
+        self.assertEqual(self.request.call_count, 2)
+
+    def test_retry_after_http_date_and_invalid_header(self):
+        self.request.side_effect = [self.limited(503, 'Thu, 01 Jan 1970 00:02:00 GMT'),
+                                    self.limited(429, 'invalid'), '[]']
+        with patch.object(courses.time, 'time', return_value=100):
+            self.assertEqual(self.manager._xk_req(courses.XK_INDEX)[2], 'throttle')
+        self.advance(19)
+        self.assertEqual(self.manager._xk_req(courses.XK_CLASSES)[2], 'throttle')
+        self.request.assert_called_once()
+        self.advance(1)
+        self.assertTrue(self.manager._xk_req(courses.XK_CLASSES)[0])
+        self.sleep.assert_called_once()
+
+    def test_throttle_while_queued_cancels_write_before_commit(self):
+        def other_request():
+            self.gate.return_value.__enter__.side_effect = None
+            self.manager._xk_req(courses.XK_CLASSES)
+
+        self.request.side_effect = [self.limited(), '{"flag":"1"}']
+        self.gate.return_value.__enter__.side_effect = other_request
+        result = self.manager._submit_select('B', {'jxb_id': 'J'})
+        self.request.assert_called_once()
+        self.assertIn('未发送', result['msg'])
+        self.assertFalse(self.manager.get_status()['writes'])
+
+    def test_escaped_throttle_after_send_blocks_others_and_keeps_unknown(self):
+        self.request.return_value = json.dumps({'flag': '0', 'msg': '提交过于频繁'})
+        sent = self.manager._submit_select('A', {'jxb_id': 'J'})
+        self.assertTrue(sent['outcome_unknown'])
+        self.assertEqual(sent['err'], 'throttle')
+        self.assertEqual(self.manager._submit_select('B', {'jxb_id': 'K'})['err'], 'cooldown')
+        self.advance(30)
+        self.assertTrue(self.manager._submit_select('A', {'jxb_id': 'J'})['outcome_unknown'])
+        self.request.assert_called_once()
+
+    def test_business_rejection_stops_only_affected_course(self):
+        prime_monitor(self.manager)
+        with patch.object(courses.threading.Thread, 'start'):
+            for cid in ('A', 'B'):
+                self.manager.add_course(cid, kklxdm='10')
+                self.manager.start_task(cid)
+        self.request.side_effect = [json.dumps([{'jxb_id': 'J', 'jxbrl': '1', 'yxzrs': '0'}]),
+                                    '{"flag":"0","msg":"时间冲突"}']
+        run = self.manager._stop_events['A']
+        with patch.object(run, 'wait', side_effect=[False, True]):
+            self.manager._watch_loop('A', run)
+        self.assertTrue(run.is_set())
+        self.assertFalse(self.manager._stop_events['B'].is_set())
+        self.assertEqual(self.request.call_count, 2)
+        self.assertEqual(self.manager.tasks['A'].last_message, '时间冲突')
+
+    def test_server_wait_is_interruptible_by_monitor_stop(self):
+        prime_monitor(self.manager)
+        self.manager.add_course('A', kklxdm='10')
+        with patch.object(courses.threading.Thread, 'start'):
+            self.manager.start_task('A')
+        self.request.side_effect = [self.limited(after='45')]
+        run = self.manager._stop_events['A']
+        with patch.object(run, 'wait', side_effect=[False, True]) as wait:
+            self.manager._watch_loop('A', run)
+        self.assertEqual(wait.call_args_list, [call(0), call(45)])
+        self.request.assert_called_once()
+        self.sleep.assert_not_called()
+
+    def test_verification_or_access_denial_stops_all_monitors(self):
+        denied = OSError()
+        denied.response = SimpleNamespace(status_code=403)
+        for response in (denied, '请完成人机验证', '会话已过期，请重新登录'):
+            with self.subTest(response=response):
+                prime_monitor(self.manager)
+                self.request.reset_mock()
+                self.request.side_effect = [response]
+                with patch.object(courses.threading.Thread, 'start'):
+                    for cid in ('A', 'B'):
+                        if cid not in self.manager.tasks:
+                            self.manager.add_course(cid, kklxdm='10')
+                        self.manager.start_task(cid)
+                self.manager._check_course('A', self.manager._stop_events['A'])
+                self.request.assert_called_once()
+                self.assertTrue(all(ev.is_set() for ev in self.manager._stop_events.values()))
+                self.assertIn('教务', self.manager.tasks['B'].last_message)
 
     def test_post_query_retries_timeout_and_throttle_even_when_urgent(self):
         self.request.side_effect = [TimeoutError(), '访问过于频繁', '[]']
