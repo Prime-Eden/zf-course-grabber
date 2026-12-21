@@ -118,6 +118,41 @@ class TimingTests(unittest.TestCase):
         self.assertEqual([r['result'] for r in self.rows(self.log)], ['429', 'timeout'])
         self.assertNotIn('private', self.log.read_text('ascii'))
 
+    def test_passive_response_signals(self):
+        cases = [
+            (429, 'private', '429'), (401, '', '401'), (403, '', '403'), (503, '', '5xx'),
+            (200, '访问过于频繁，请稍后再试', 'frequent'),
+            (200, '{"msg":"操作过频","id":"private"}', 'frequent'),
+            (200, '系统繁忙', 'busy'), (200, '<p>请稍后再试</p>', 'busy'),
+            (200, '<title>用户登录</title>' + 'x' * 9000, 'session'),
+            (200, '{"tmpList":[{"name":"操作过于频繁，请稍后再试"}]}', 'ok'),
+            (200, '<td>访问过于频繁，请稍后再试</td>', 'ok'),
+        ]
+        self.jw.sess.post = Mock()
+        self.folder.mkdir()
+        for code, body, expected in cases:
+            with self.subTest(expected=expected):
+                response = requests.Response()
+                response.status_code = code
+                response.encoding = 'utf-8'
+                response._content = body.encode()
+                response.headers['Retry-After'] = ' 12 ' if code == 429 else 'private'
+                self.jw.sess.post.return_value = response
+                if code >= 400:
+                    with self.assertRaises(requests.HTTPError):
+                        self.jw._req(XK_DISPLAY, 'POST')
+                else:
+                    self.assertEqual(self.jw._req(XK_DISPLAY, 'POST'), body)
+                row = self.rows(self.log)[-1]
+                self.assertEqual(row['result'], expected)
+                if code == 429:
+                    self.assertEqual(row['retry_after_s'], 12)
+                else:
+                    self.assertNotIn('retry_after_s', row)
+        self.assertEqual(self.jw.sess.post.call_count, len(cases))
+        self.assertEqual(len(self.rows(self.log)), len(cases))
+        self.assertNotIn('private', self.log.read_text('ascii'))
+
     def test_rotation_keeps_one_backup(self):
         self.folder.mkdir()
         with patch.object(auth, '_TIMING_LIMIT', 140):

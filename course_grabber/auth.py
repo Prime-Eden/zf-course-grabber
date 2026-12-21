@@ -28,10 +28,45 @@ _TIMING_LIMIT = 1024 * 1024
 _timing_lock = threading.Lock()
 
 
-def _record_timing(route, start_ms, elapsed_ms, result):
+def _message_signal(value):
+    # 只看短提示或顶层错误消息，避免扫描课程名称、备注和列表内容。
+    if isinstance(value, str):
+        prefix = value[:8192].lstrip()
+        if prefix.startswith('<') and re.search(
+                r'<title[^>]*>[^<]*用户登录|<form\b[^>]*\baction\s*=\s*["\'][^"\']*login_slogin',
+                prefix, re.I):
+            return 'session'
+        if len(value) > 8192:
+            return None
+        value = prefix.rstrip()
+        if value.startswith(('{', '[', '"')):
+            try:
+                value = json.loads(value)
+            except ValueError:
+                return None
+        elif value.startswith('<'):
+            if re.search(r'<(?:table|tr|td|option|script)\b', value, re.I):
+                return None
+            value = re.sub(r'<[^>]+>', ' ', value).strip()
+    if isinstance(value, dict):
+        value = value.get('msg') or value.get('message')
+    if not isinstance(value, str) or len(value) > 160:
+        return None
+    if re.search(r'会话已过期|登录已失效|请重新登录|^用户登录$', value):
+        return 'session'
+    if re.match(r'(?:您(?:的)?)?(?:访问|操作|请求)(?:过于频繁|过频|太频繁|频繁)', value.strip()):
+        return 'frequent'
+    if '系统繁忙' in value or '稍后再试' in value:
+        return 'busy'
+    return None
+
+
+def _record_timing(route, start_ms, elapsed_ms, result, retry_after):
     # 只写固定代号和数值，不传入请求、响应或异常对象。
-    line = (json.dumps(dict(route=route, start_ms=start_ms, elapsed_ms=elapsed_ms,
-                            result=result)) + '\n').encode('ascii')
+    row = dict(route=route, start_ms=start_ms, elapsed_ms=elapsed_ms, result=result)
+    if retry_after is not None:
+        row['retry_after_s'] = retry_after
+    line = (json.dumps(row) + '\n').encode('ascii')
     path = _RECORD_DIR / 'timing.jsonl'
     with _timing_lock:
         if path.exists() and path.stat().st_size + len(line) > _TIMING_LIMIT:
@@ -107,6 +142,7 @@ class JW_Session:
             except OSError:
                 route = None
         result = 'error'
+        resp = value = None
         try:
             if method == 'GET':
                 resp = self.sess.get(url, params=data, timeout=15)
@@ -120,13 +156,23 @@ class JW_Session:
             result = 'timeout'
             raise
         except requests.HTTPError as exc:
-            result = '429' if getattr(exc.response, 'status_code', None) == 429 else 'http_error'
+            resp = exc.response if exc.response is not None else resp
+            result = 'http_error'
             raise
         finally:
             if route:
                 try:
                     elapsed = (time.perf_counter_ns() - started) / 1_000_000
-                    _record_timing(route, start_ms, round(elapsed, 3), result)
+                    code = getattr(resp, 'status_code', None)
+                    if code in (401, 403, 429):
+                        result = str(code)
+                    elif code and 500 <= code < 600:
+                        result = '5xx'
+                    elif code == 200:
+                        result = _message_signal(resp.text if value is None else value) or result
+                    retry = getattr(resp, 'headers', {}).get('Retry-After', '').strip()
+                    seconds = int(retry) if re.fullmatch(r'[0-9]{1,10}', retry) else None
+                    _record_timing(route, start_ms, round(elapsed, 3), result, seconds)
                 except Exception:
                     pass  # 诊断失败不能改变原返回值或覆盖请求异常。
 
