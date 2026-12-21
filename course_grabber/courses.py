@@ -494,6 +494,12 @@ class CourseManager:
                    'started': started,
                    'open': opened, 'ready': bool(head_ok and fields.get('rwlx') and fields.get('xklc') and opened),
                    'source': 'entry' if term else 'confirmation_required'}
+        if term and opened and head_ok:
+            context['sample_entry'] = {
+                name: {key: value for key, value in values.items()
+                       if key in ('xkxnm', 'xkxqm', 'iskxk', 'isinxksj', 'rwlx', 'xklc')
+                       and re.fullmatch(r'\d{1,4}', str(value))}
+                for name, values in (('index', index), ('head', head))}
         with self._task_lock:
             if generation != self._selection_generation:
                 return False, []
@@ -613,7 +619,15 @@ class CourseManager:
         })
         return data
 
-    def _fetch_block_rows(self, kk, max_windows=BLOCK_MAX_WINDOWS, context=None):
+    def _record_browse_sample(self, context, block, kind, payload):
+        try:
+            if self._context_current(context):
+                import course_cache
+                course_cache.record_sample(context, block, kind, payload)
+        except Exception:
+            pass
+
+    def _fetch_block_rows(self, kk, max_windows=BLOCK_MAX_WINDOWS, context=None, sample=False):
         """抓取某板块**全部**课程行：按 10 门课一个窗口步进，跨窗口并集去重。
 
         2026-09-11 升级前 search_courses 只查第一个窗口（kspage=1,jspage=10），
@@ -631,6 +645,7 @@ class CourseManager:
         """
         context = context or self._read_context()
         rows, seen = [], set()
+        sample_payload = None
         err = ''
         for w in range(1, max_windows + 1):
             kspage = (w - 1) * BLOCK_WINDOW_SIZE + 1
@@ -640,6 +655,8 @@ class CourseManager:
                     f"{XK_DISPLAY}?gnmkdm={GNMKDM}", method="POST",
                     data=self._list_payload(kk, kspage, jspage, context), expect_json=True)
                 result = self._parse_list(payload)
+                if sample and w == 1:
+                    sample_payload = payload
             except Exception as e:
                 # 会话过期/限流页/网络错误都会走到这里（_req 抛异常或非 JSON）
                 err = f"{type(e).__name__}: {e}"
@@ -653,9 +670,11 @@ class CourseManager:
             rows.extend(new)
             if not new:
                 break                       # 全是重复行：教务在原地打转，到此为止
+        if sample and rows and not err:
+            self._record_browse_sample(context, kk, 'list', sample_payload)
         return rows, err
 
-    def _get_block_rows(self, kk, force=False, context=None):
+    def _get_block_rows(self, kk, force=False, context=None, sample=False):
         context = context or self._read_context()
         term = context['term']
         key = (*term, kk or '')
@@ -669,7 +688,7 @@ class CourseManager:
                 rows, errors, times = [], [], []
                 for category in context['categories']:
                     block = category['kklxdm']
-                    values, error = self._get_block_rows(block, force=force, context=context)
+                    values, error = self._get_block_rows(block, force=force, context=context, sample=sample)
                     rows.extend(values)
                     if error:
                         errors.append(error)
@@ -692,7 +711,10 @@ class CourseManager:
                 return disk_rows, ''
             if not self._context_current(context):
                 return (old['rows'] if old else disk_rows or []), '入口上下文已过期，显示历史数据'
-            rows, error = self._fetch_block_rows(kk, context=context)
+            if sample:
+                rows, error = self._fetch_block_rows(kk, context=context, sample=True)
+            else:
+                rows, error = self._fetch_block_rows(kk, context=context)
             if not self._context_current(context):
                 return [], '查询期间上下文已变化，已丢弃旧结果'
             if not error:
@@ -780,7 +802,7 @@ class CourseManager:
         else:
             kk = category_kklxdm
 
-        rows, err = self._get_block_rows(kk, force=refresh, context=context)
+        rows, err = self._get_block_rows(kk, force=refresh, context=context, sample=True)
         result = {"kklxdm": kk, "raw_total": len(rows), "courses": [],
                   "term": {"xnm": context["term"][0], "xqm": context["term"][1]},
                   "generation": context["generation"]}
@@ -1369,6 +1391,8 @@ class CourseManager:
         if not self._context_current(context):
             return {"classes": [], "error": "上下文已变化，请重新查询"}
         result = {"classes": self._parse_classes(payload)["classes"]}
+        if use_cache and run is None and (xnm, xqm) == context['term'] and result['classes']:
+            self._record_browse_sample(context, ctx['kklxdm'], 'classes', (course_id, payload))
         if use_cache:
             with self._block_cache_lock:
                 self._class_cache[cache_key] = {"data": result, "ts": self._now()}
