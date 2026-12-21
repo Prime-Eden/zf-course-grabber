@@ -6,11 +6,38 @@
 #   - check_valid / load_session（旧 session 复用链路，接口已下线）
 # 原实现完整备份于 work/backup/20260911_direct_login_only/auth.py
 import os, json, base64, re, time, requests, threading
+from pathlib import Path
 from urllib.parse import urljoin
 
 UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36'
 BASE_URL = 'http://ijw.hzcu.edu.cn'
 SESSION_FILE = os.path.join(os.path.dirname(__file__), 'session.json')
+
+_RECORD_DIR = Path(__file__).resolve().parents[1] / 'local' / 'diagnostics' / 'record'
+_TIMING_ROUTES = {
+    '/xsxk/zzxkyzb_cxZzxkYzbIndex.html': 'index',
+    '/xsxk/zzxkyzb_cxZzxkYzbDisplay.html': 'head',
+    '/xsxk/zzxkyzb_cxZzxkYzbPartDisplay.html': 'list',
+    '/xsxk/zzxkyzbjk_cxJxbWithKchZzxkYzb.html': 'classes',
+    '/xsxk/zzxkyzb_cxZzxkYzbChoosedDisplay.html': 'selected',
+    '/xsxk/zzxkyzb_xkBcZyZzxkYzb.html': 'select',
+    '/xsxk/zzxkyzbjk_xkBcZyZzxkYzb.html': 'select',
+    '/xsxk/zzxkyzb_tuikBcZzxkYzb.html': 'drop',
+}
+_TIMING_LIMIT = 1024 * 1024
+_timing_lock = threading.Lock()
+
+
+def _record_timing(route, start_ms, elapsed_ms, result):
+    # 只写固定代号和数值，不传入请求、响应或异常对象。
+    line = (json.dumps(dict(route=route, start_ms=start_ms, elapsed_ms=elapsed_ms,
+                            result=result)) + '\n').encode('ascii')
+    path = _RECORD_DIR / 'timing.jsonl'
+    with _timing_lock:
+        if path.exists() and path.stat().st_size + len(line) > _TIMING_LIMIT:
+            path.replace(_RECORD_DIR / 'timing.1.jsonl')
+        with path.open('ab') as stream:
+            stream.write(line)
 
 
 class ScheduleError(Exception):
@@ -69,14 +96,39 @@ class JW_Session:
 
     def _req(self, path, method='GET', data=None, expect_json=False):
         url = urljoin(self.base_url, path)
-        if method == 'GET':
-            resp = self.sess.get(url, params=data, timeout=15)
-        else:
-            resp = self.sess.post(url, data=data, timeout=15)
-        resp.raise_for_status()
-        if expect_json:
-            return resp.json()
-        return resp.text
+        route = _TIMING_ROUTES.get(path.partition('?')[0])
+        if route:
+            try:
+                if _RECORD_DIR.is_dir():
+                    start_ms = time.time_ns() // 1_000_000
+                    started = time.perf_counter_ns()
+                else:
+                    route = None
+            except OSError:
+                route = None
+        result = 'error'
+        try:
+            if method == 'GET':
+                resp = self.sess.get(url, params=data, timeout=15)
+            else:
+                resp = self.sess.post(url, data=data, timeout=15)
+            resp.raise_for_status()
+            value = resp.json() if expect_json else resp.text
+            result = 'ok'
+            return value
+        except requests.Timeout:
+            result = 'timeout'
+            raise
+        except requests.HTTPError as exc:
+            result = '429' if getattr(exc.response, 'status_code', None) == 429 else 'http_error'
+            raise
+        finally:
+            if route:
+                try:
+                    elapsed = (time.perf_counter_ns() - started) / 1_000_000
+                    _record_timing(route, start_ms, round(elapsed, 3), result)
+                except Exception:
+                    pass  # 诊断失败不能改变原返回值或覆盖请求异常。
 
     # -- RSA encryption (PKCS#1 v1.5) --
 
