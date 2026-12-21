@@ -24,6 +24,8 @@ import os
 import threading
 import time
 from copy import deepcopy
+import hashlib
+import re
 
 CACHE_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)),
                           'course_cache.json')
@@ -32,6 +34,99 @@ _cache = None          # 惰性加载：{key: entry}
 # 测试开关：置 True 时所有读写短路（单元测试用它隔离，避免测试间互相污染
 # 或被真实 course_cache.json 影响而出现假通过/假失败）
 DISABLED = False
+SAMPLE_SWITCH = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                             'local', 'diagnostics', 'record')
+
+
+def _sample_id(value, prefix):
+    if not isinstance(value, str) or not re.fullmatch(r'[\w-]{1,128}', value, re.ASCII):
+        return ''
+    return prefix + hashlib.sha256(value.encode('utf-8')).hexdigest()[:16]
+
+
+def record_sample(context, block, kind, payload):
+    """被动留存最多三组白名单样本，任何记录失败均不影响浏览。"""
+    try:
+        if not os.path.isdir(SAMPLE_SWITCH):
+            return
+        year, semester = context['term']
+        if (not re.fullmatch(r'\d{4}', year) or semester not in ('3', '12')
+                or not isinstance(block, str) or not re.fullmatch(r'\d{1,4}', block)):
+            return
+        with _lock:
+            directory = os.path.join(SAMPLE_SWITCH, 'samples')
+            path = os.path.join(directory, '%s-%s-%s.json' % (year, semester, block))
+            if os.path.isfile(path):
+                with open(path, encoding='utf-8') as file:
+                    sample = json.load(file)
+            else:
+                if kind != 'list':
+                    return
+                if os.path.isdir(directory) and len(os.listdir(directory)) >= 3:
+                    return
+                sample = {'version': 1, 'term': [year, semester], 'block': block,
+                          'captured_at': time.time(), 'entry': context.get('sample_entry')}
+            if kind == 'list':
+                if 'list' in sample or not sample['entry'] or not isinstance(payload, dict):
+                    return
+                raw = payload.get('tmpList')
+                if payload.get('flag') not in ('1', 1) or not isinstance(raw, list) or not raw:
+                    return
+                course = _sample_id(raw[0].get('kch_id') or raw[0].get('kch'), 'course-')
+                rows = []
+                for row in raw:
+                    if not isinstance(row, dict):
+                        continue
+                    cid = _sample_id(row.get('kch_id') or row.get('kch'), 'course-')
+                    jid = _sample_id(row.get('jxb_id'), 'class-')
+                    if cid == course and course and jid:
+                        rows.append({'kch_id': cid, 'kcmc': '示例课程', 'jxb_id': jid,
+                                     'jxbmc': '示例教学班', 'kklxdm': block})
+                    if len(rows) == 3:
+                        break
+                if not rows:
+                    return
+                sample['list'] = {'flag': '1', 'tmpList': rows}
+            elif kind == 'classes':
+                if 'classes' in sample or not isinstance(payload, tuple):
+                    return
+                course_id, raw = payload
+                if (_sample_id(course_id, 'course-') != sample['list']['tmpList'][0]['kch_id']
+                        or not isinstance(raw, list)):
+                    return
+                rows = []
+                class_ids = {row['jxb_id'] for row in sample['list']['tmpList']}
+                for row in raw:
+                    if not isinstance(row, dict):
+                        continue
+                    jid = _sample_id(row.get('do_jxb_id') or row.get('jxb_id'), 'class-')
+                    if jid in class_ids:
+                        rows.append({'do_jxb_id': jid, 'jxb_id': jid,
+                                     'jxbmc': '示例教学班',
+                                     'sksj': '星期一第1-2节{1-16周}'})
+                        for key in ('jxbrl', 'yxzrs', 'xf'):
+                            value = str(row.get(key, ''))
+                            if re.fullmatch(r'\d{1,5}(\.\d{1,2})?', value):
+                                rows[-1][key] = value
+                    if len(rows) == 3:
+                        break
+                if not rows:
+                    return
+                sample['classes'] = rows
+            else:
+                return
+            if not os.path.isdir(directory):
+                os.mkdir(directory)
+            tmp = path + '.tmp'
+            try:
+                with open(tmp, 'w', encoding='utf-8') as file:
+                    json.dump(sample, file, ensure_ascii=False)
+                os.replace(tmp, path)
+            finally:
+                if os.path.exists(tmp):
+                    os.remove(tmp)
+    except Exception:
+        pass
 
 
 def _key(xnm, xqm, block):
