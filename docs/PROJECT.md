@@ -39,7 +39,7 @@
 | 课程分组 | `extract_pdf_text.py`、`tongshi_catalog.txt`、`parse_course_groups.py` |
 | 课表离线验证 | `_verify_xkminitable.js` 读取 `fixtures/chosen_2026_3.json`，同目录另有 `chosen_2025_12.json` |
 | 课程列表与缓存 | `probe_board_blocks.py`、`warm_course_cache.py`、`verify_cache_live.py`、`verify_local_filter.py` |
-| 登录与会话 | `ck9_login_probe.py`、`diag_login_*.py`、`import_browser_cookies.py`、`verify_direct_login.py`、`webvpn_cas_probe.py` |
+| 登录与会话 | `ck9_login_probe.py`、`diag_login_*.py`、`import_browser_cookies.py`、`verify_direct_login.py` |
 | 联机验证 | `http_e2e.py`、`verify_select_roundtrip.py`。后者会实际提交选课请求 |
 | 学业查询 | `probe_xsxy/` 内保留脚本，新输出仍写入该目录 |
 | 接口参考 | `xk_api_reference.md`、`js/` |

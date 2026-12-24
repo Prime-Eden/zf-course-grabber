@@ -117,66 +117,23 @@ def index():
 
 @app.route('/api/login', methods=['POST'])
 def api_login():
-    """直连登录（唯一入口）。
-
-    2026-09-11：学校已取消滑块验证码，直连 requests 登录即可成功，
-    原 `/api/login/webvpn` 路由与 Playwright 滑块兜底均已移除。
-    """
+    """仅使用教务 HTTPS 直连登录。"""
     global _login_in_progress
     d = request.json or {}
     if not d.get('username') or not d.get('password'):
-        return jsonify({'ok': False, 'error': 'Missing credentials'})
+        return jsonify(ok=False, error='请输入学号和教务密码')
     with _login_lock:
         if _login_in_progress:
-            return jsonify({'ok': False, 'error': 'Login in progress'})
+            return jsonify(ok=False, error='登录请求正在处理，请稍候')
         _login_in_progress = True
     try:
         jw = JW_Session()
         if not jw.login_by_requests(d['username'], d['password']):
-            # 失败原因不再千篇一律「密码错误」：超时/限流/弹回各归各位。
-            # 登录页 yzcskz=5（输错5次出验证码），必须提醒用户别硬试。
-            detail = getattr(jw, '_login_error', '')
-            msg = '登录未成功'
-            if detail:
-                msg += f'：{detail}'
-            else:
-                msg += '：学号或密码错误，或教务系统无响应'
-            return jsonify({'ok': False, 'error': msg})
+            return jsonify(ok=False, error=jw._login_error or '未能登录教务系统，请稍后再试')
         _install_manager(jw)
         return jsonify({'ok': True})
-    except Exception as e:
-        return jsonify({'ok': False, 'error': str(e)})
-    finally:
-        with _login_lock:
-            _login_in_progress = False
-
-@app.route('/api/login/webvpn', methods=['POST'])
-def api_login_webvpn():
-    """webvpn + CAS 统一认证登录（**绕开教务直连登录接口**）。
-
-    2026-09-14 实测：教务直连登录（/xtgl/login_slogin.html）对某些来源一律回
-    「用户名或密码不正确」，即使用官网 jsbn 原版密文提交同样被拒；
-    而走学校 webvpn + CAS 统一认证可正常登录并完整访问选课接口。
-    """
-    global _login_in_progress
-    d = request.json or {}
-    if not d.get('username') or not d.get('password'):
-        return jsonify({'ok': False, 'error': 'Missing credentials'})
-    with _login_lock:
-        if _login_in_progress:
-            return jsonify({'ok': False, 'error': 'Login in progress'})
-        _login_in_progress = True
-    try:
-        jw = JW_Session()
-        if not jw.login_by_webvpn(d['username'], d['password']):
-            detail = getattr(jw, '_login_error', '')
-            msg = 'webvpn 登录未成功'
-            msg += f'：{detail}' if detail else '：学号或密码错误，或 webvpn 无响应'
-            return jsonify({'ok': False, 'error': msg})
-        _install_manager(jw)
-        return jsonify({'ok': True})
-    except Exception as e:
-        return jsonify({'ok': False, 'error': str(e)})
+    except Exception:
+        return jsonify(ok=False, error='本地登录服务异常，请检查服务状态')
     finally:
         with _login_lock:
             _login_in_progress = False
@@ -192,9 +149,7 @@ def api_login_restore():
     """
     jw = JW_Session()
     if not jw.restore_from_session_file():
-        detail = getattr(jw, '_login_error', '')
-        return jsonify({'ok': False,
-                        'error': detail or '没有可恢复的本地会话'})
+        return jsonify(ok=False, error=jw._login_error)
     _install_manager(jw)
     return jsonify({'ok': True, 'username': jw.username})
 

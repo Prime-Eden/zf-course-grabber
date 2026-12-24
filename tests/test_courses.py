@@ -1073,79 +1073,94 @@ class RiskGateTests(unittest.TestCase):
         self.assertEqual(d2.get('message'), '没有可监控的任务')
 
 
-class WebvpnLoginTests(unittest.TestCase):
-    """webvpn + CAS 登录（2026-09-14 起为默认入口，绕开教务直连登录接口）。"""
-
-    def _session_file(self, base_url):
-        tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(tmp.cleanup)
-        sf = os.path.join(tmp.name, 'session.json')
-        with open(sf, 'w', encoding='utf-8') as f:
-            json.dump({'base_url': base_url, 'username': '32502017',
-                       'cookies': [{'name': 'JSESSIONID', 'value': 'x',
-                                    'domain': 'ijw-hzcu-edu-cn.webvpn1.hzcu.edu.cn',
-                                    'path': '/'}]}, f)
-        return sf
-
-    def test_restore_uses_base_url_from_session_file(self):
-        """session.json 记录的 base_url 必须被恢复。
-
-        webvpn 模式下 base_url 是代理域名，与默认直连不同；
-        若忽略它，恢复出来的会话会打错域名而立即失效。
-        """
+class DirectLoginTests(unittest.TestCase):
+    def session(self):
         from auth import JW_Session
-        WEBVPN = 'http://ijw-hzcu-edu-cn.webvpn1.hzcu.edu.cn:8118'
-        jw = JW_Session(base_url='http://ijw.hzcu.edu.cn',
-                        session_file=self._session_file(WEBVPN))
-        seen = {}
+        from unittest.mock import Mock
+        jw = JW_Session()
+        jw.start_heartbeat = Mock()
+        jw._save_session = Mock()
+        jw._get_public_key = Mock()
+        jw._encrypt_password = Mock(return_value='encoded')
+        jw.sess.post = Mock(return_value=types.SimpleNamespace(
+            url='https://ijw.hzcu.edu.cn/xtgl/index_initMenu.html', status_code=200, text='menu'))
+        return jw
 
-        def fake_get(url, timeout=None):
-            seen['url'] = url
-            return types.SimpleNamespace(url=WEBVPN + '/xsxk/zzxkyzb_cxZzxkYzbIndex.html',
-                                         text='<html>ok</html>', status_code=200)
+    def test_current_form_controls_password_mode(self):
+        from unittest.mock import Mock
+        for switch, count in (('<input type=hidden id="mmsfjm" value= 0>', 0),
+                              ('<input name=mmsfjm value="0">', 0),
+                              ('<input id=mmsfjm value=1>', 1), ('', 1)):
+            with self.subTest(switch=switch):
+                jw = self.session()
+                jw._req = Mock(return_value=(
+                    '<form><input name=csrftoken value=other></form>'
+                    '<form><input value="abc&amp;123" type=hidden name=csrftoken>'
+                    '<input name=yhm><input type=hidden name=mm id=hidMm>'
+                    '<input name=mm disabled><input name=other type=checkbox>'
+                    + switch + '</form>'))
+                self.assertTrue(jw.login_by_requests('student', ' test+密码 '), jw._login_error)
+                self.assertEqual(jw._get_public_key.call_count, count)
+                self.assertEqual(jw._encrypt_password.call_count, count)
+                jw.sess.post.assert_called_once()
+                args, kw = jw.sess.post.call_args
+                self.assertEqual(args[0], 'https://ijw.hzcu.edu.cn' + jw._req.call_args.args[0])
+                self.assertEqual(kw['headers']['Referer'], args[0])
+                self.assertEqual(kw['data']['csrftoken'], 'abc&123')
+                self.assertEqual(kw['data']['mm'], 'encoded' if count else ' test+密码 ')
+                self.assertNotIn('other', kw['data'])
 
-        jw.sess = types.SimpleNamespace(
-            cookies=types.SimpleNamespace(set=lambda *a, **kw: None), get=fake_get)
-        jw.start_heartbeat = lambda *a: None
-        self.assertTrue(jw.restore_from_session_file())
-        self.assertEqual(jw.base_url, WEBVPN)
-        self.assertIn('webvpn1.hzcu.edu.cn', seen['url'],
-                      '恢复后的请求必须打到 session.json 记录的 base_url')
+    def test_untrusted_transport_never_submits_original_password(self):
+        jw = self.session()
+        jw._req = lambda *_: '<input name=csrftoken value=x><input id=mmsfjm value=0>'
+        jw.sess.verify = False
+        self.assertFalse(jw.login_by_requests('student', 'sample'))
+        jw.sess.post.assert_not_called()
 
-    def test_login_by_webvpn_success(self):
-        """webvpn 登录成功后：base_url 切代理域名、会话就绪。"""
-        import webvpn_cas
-        from auth import JW_Session
-        saved = {}
-        for name, val in (('new_session', lambda: types.SimpleNamespace(cookies=[])),
-                          ('login_cas', lambda s, u, p: True),
-                          ('login_ijw', lambda s: 'http://x/'),
-                          ('verify_ijw', lambda s: True),
-                          ('cookies_to_dicts', lambda s: [])):
-            saved[name] = getattr(webvpn_cas, name)
-            setattr(webvpn_cas, name, val)
-        self.addCleanup(lambda: [setattr(webvpn_cas, k, v) for k, v in saved.items()])
+    def test_redirect_cannot_forward_login_to_other_origin_or_http(self):
+        jw = self.session()
+        for target in ('https://other.invalid/portal', 'http://ijw.hzcu.edu.cn/index'):
+            response = types.SimpleNamespace(is_redirect=True, url=jw.base_url + '/xtgl/login_slogin.html',
+                                             headers={'Location': target})
+            with self.assertRaises(ValueError):
+                jw.sess.hooks['response'][0](response)
 
-        jw = JW_Session(session_file=self._session_file('http://ijw.hzcu.edu.cn'))
-        jw._save_session = lambda *a, **kw: None
-        jw.start_heartbeat = lambda *a: None
-        self.assertTrue(jw.login_by_webvpn('32502017', 'pw'))
-        self.assertEqual(jw.base_url, webvpn_cas.IJW_BASE)
-        self.assertTrue(jw.logged_in)
-        self.assertEqual(jw.username, '32502017')
+    def test_rejection_does_not_retry_with_another_password_mode(self):
+        jw = self.session()
+        jw._req = lambda *_: '<input name=csrftoken value=x><input id=mmsfjm value=0>'
+        jw.sess.post.return_value = types.SimpleNamespace(
+            url=jw.base_url + '/xtgl/login_slogin.html', status_code=200,
+            text='<p id="tips">用户名或密码不正确，请重新输入！</p>')
+        self.assertFalse(jw.login_by_requests('student', 'sample'))
+        self.assertIn('用户名或密码不正确', jw._login_error)
+        jw.sess.post.assert_called_once()
+        jw._get_public_key.assert_not_called()
+        jw._save_session.assert_not_called()
 
-    def test_login_by_webvpn_failure_records_error(self):
-        """CAS 认证失败要如实留痕，不能静默。"""
-        import webvpn_cas
-        from auth import JW_Session
-        saved = getattr(webvpn_cas, 'login_cas')
-        webvpn_cas.login_cas = lambda s, u, p: (_ for _ in ()).throw(
-            RuntimeError('CAS login rejected'))
-        self.addCleanup(lambda: setattr(webvpn_cas, 'login_cas', saved))
-        jw = JW_Session(session_file=self._session_file('http://ijw.hzcu.edu.cn'))
-        self.assertFalse(jw.login_by_webvpn('32502017', 'bad'))
-        self.assertIn('CAS login rejected', jw._login_error)
-        self.assertFalse(jw.logged_in)
+    def test_portal_is_not_login_success(self):
+        jw = self.session()
+        jw._req = lambda *_: '<input name=csrftoken value=x><input id=mmsfjm value=0>'
+        jw.sess.post.return_value = types.SimpleNamespace(
+            url='https://other.invalid/portal/shortcut.html', status_code=200, text='x' * 4522)
+        self.assertFalse(jw.login_by_requests('student', 'sample'))
+        jw.sess.post.assert_called_once()
+        jw.start_heartbeat.assert_not_called()
+        jw._save_session.assert_not_called()
+
+    def test_restore_uses_only_direct_https(self):
+        from unittest.mock import Mock, mock_open, patch
+        for origin, requests_expected in (('https://other.invalid', 0), ('http://ijw.hzcu.edu.cn', 1)):
+            jw = self.session()
+            data = {'base_url': origin, 'cookies': [
+                {'name': 'sample', 'value': 'x', 'domain': 'ijw.hzcu.edu.cn'}]}
+            jw.sess.get = Mock(return_value=types.SimpleNamespace(
+                url='https://other.invalid/portal/shortcut.html', status_code=200, text='x' * 4522))
+            with patch('builtins.open', mock_open(read_data=json.dumps(data))):
+                self.assertFalse(jw.restore_from_session_file())
+            self.assertEqual(jw.sess.get.call_count, requests_expected)
+            if requests_expected:
+                self.assertTrue(jw.sess.get.call_args.args[0].startswith('https://ijw.hzcu.edu.cn/'))
+            jw.start_heartbeat.assert_not_called()
 
 
 class EncryptPasswordTests(unittest.TestCase):
@@ -1453,7 +1468,7 @@ class RestoreSessionTests(unittest.TestCase):
         jw = self._jw(
             [{'name': 'JSESSIONID', 'value': 'X', 'domain': 'ijw.hzcu.edu.cn', 'path': '/'}],
             self.XKK_PAGE,
-            'http://ijw.hzcu.edu.cn/xsxk/zzxkyzb_cxZzxkYzbIndex.html?gnmkdm=N253512')
+            'https://ijw.hzcu.edu.cn/xsxk/zzxkyzb_cxZzxkYzbIndex.html?gnmkdm=N253512')
         self.assertTrue(jw.restore_from_session_file())
         self.assertTrue(jw.logged_in)
         self.assertEqual(jw.username, '32502018')
@@ -1462,7 +1477,7 @@ class RestoreSessionTests(unittest.TestCase):
         jw = self._jw(
             [{'name': 'JSESSIONID', 'value': 'X', 'domain': 'ijw.hzcu.edu.cn', 'path': '/'}],
             '<html>用户登录</html>',
-            'http://ijw.hzcu.edu.cn/xtgl/login_slogin.html')
+            'https://ijw.hzcu.edu.cn/xtgl/login_slogin.html')
         self.assertFalse(jw.restore_from_session_file())
         self.assertFalse(jw.logged_in)
         self.assertIn('失效', jw._login_error)

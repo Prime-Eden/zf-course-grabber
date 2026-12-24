@@ -4,7 +4,7 @@
 
 | 范围 | GET | POST |
 | --- | --- | --- |
-| 登录与状态 | `health`、`status` | `login`、`login/webvpn`、`login/restore`、`logout` |
+| 登录与状态 | `health`、`status` | `login`、`login/restore`、`logout` |
 | 课程查询 | `categories`、`course/<cid>` | `search`、`courses/enrich`、`selected` |
 | 课程缓存 | `cache/export` | `cache/import` |
 | 任务队列 | `tasks` | `tasks/add`、`tasks/remove` |

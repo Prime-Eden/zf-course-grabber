@@ -7,10 +7,13 @@
 # 原实现完整备份于 work/backup/20260911_direct_login_only/auth.py
 import os, json, base64, re, time, requests, threading
 from pathlib import Path
-from urllib.parse import urljoin
+from urllib.parse import urljoin, urlsplit
+from html.parser import HTMLParser
 
 UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36'
-BASE_URL = 'http://ijw.hzcu.edu.cn'
+BASE_URL = 'https://ijw.hzcu.edu.cn'
+_DIRECT_DOMAINS = {'ijw.hzcu.edu.cn', '.ijw.hzcu.edu.cn', 'hzcu.edu.cn', '.hzcu.edu.cn'}
+_SELECTION_PATH = '/xsxk/zzxkyzb_cxZzxkYzbIndex.html'
 SESSION_FILE = os.path.join(os.path.dirname(__file__), 'session.json')
 
 _RECORD_DIR = Path(__file__).resolve().parents[1] / 'local' / 'diagnostics' / 'record'
@@ -106,16 +109,51 @@ class QueryError(Exception):
         self.code = code
 
 
+class _LoginForm(HTMLParser):
+    """模拟普通表单提交，排除脚本、其他表单和未选中的控件。"""
+
+    def __init__(self):
+        super().__init__()
+        self.forms = []
+        self.current = {}
+        self.password_mode = None
+
+    def handle_starttag(self, tag, attrs):
+        attr = dict(attrs)
+        if tag == 'input' and attr.get('id') == 'mmsfjm':
+            self.password_mode = attr.get('value')
+        if tag == 'form':
+            self.current = {}
+            self.forms.append(self.current)
+        elif tag == 'input' and attr.get('name') and 'disabled' not in attr:
+            kind = (attr.get('type') or '').lower()
+            if kind in ('button', 'submit', 'reset', 'file', 'image'):
+                return
+            if kind in ('checkbox', 'radio') and 'checked' not in attr:
+                return
+            self.current.setdefault(attr['name'], attr.get('value') or '')
+
+    def handle_endtag(self, tag):
+        if tag == 'form':
+            self.current = {}
+
+    def parse(self, html):
+        self.feed(html or '')
+        if not self.forms:
+            return self.current
+        for fields in self.forms:
+            if 'yhm' in fields and 'mm' in fields:
+                return fields
+        return next((f for f in self.forms if 'csrftoken' in f), {})
+
+
 class JW_Session:
     def __init__(self, base_url=BASE_URL, session_file=None):
-        self.base_url = base_url
+        self.base_url = BASE_URL if base_url == BASE_URL.replace('https:', 'http:') else base_url
         self.session_file = session_file or SESSION_FILE
         self.sess = requests.Session()
         self.sess.headers.update({'User-Agent': UA})
-        self.sess.verify = False
-        # 说明：BASE_URL 是纯 http://，verify 实际不起作用（只影响 https）。
-        # 保留为兜底 —— 学校若未来切 https（实测证书为内网自签，验证必失败），
-        # 心跳/登录不至于被证书问题卡死。安全性由「纯 http + 校内网」现状决定。
+        self.sess.hooks['response'].append(self._check_redirect)
         # 教务是校内网（10.61.x.x），必须绕过环境代理。
         # 2026-09-11 实测：环境里存在 HTTP_PROXY=http://127.0.0.1:2229 时，
         # requests 默认 trust_env=True 会把校内请求也发给代理，
@@ -136,6 +174,12 @@ class JW_Session:
         self._heartbeat_running = False
         self._heartbeat_lock = threading.Lock()
         self._heartbeat_stop = None
+
+    def _check_redirect(self, response, **kwargs):
+        if response.is_redirect:
+            target = urljoin(response.url, response.headers['Location'])
+            if not target.startswith(self.base_url + '/'):
+                raise ValueError('教务请求被重定向到其他站点，请检查校园网连接')
 
     def _req(self, path, method='GET', data=None, expect_json=False):
         url = urljoin(self.base_url, path)
@@ -230,27 +274,14 @@ class JW_Session:
         return base64.b64encode(enc_bytes).decode()
 
     # -- Session persistence --
-    # 2026-09-11：check_valid() / load_session() 已随「旧会话复用」链路一并移除，
-    # 每次启动都走 login_by_requests 直连登录。原实现见备份 auth.py。
 
     def _load_cookies(self, cookies):
         for c in cookies:
             self.sess.cookies.set(c['name'], c['value'],
-                domain=c.get('domain', ''), path=c.get('path', '/'))
+                                  domain=c['domain'], path=c.get('path') or '/')
 
     def _save_session(self, cookies, username=''):
-        # 只落盘教务域的 cookie。
-        # 2026-09-11 实测：sess.cookies 里混着 16 个 Bing / MSN 的无关 cookie
-        # （_EDGE_V / MUID / SRCHUID ...），它们跟教务登录毫无关系，
-        # 落盘后既污染 session.json，又让排查时看不清真正的登录凭据。
-        kept = []
-        for c in cookies or []:
-            dom = (c.get('domain') or '')
-            if not dom:
-                continue
-            if 'hzcu.edu.cn' not in dom:
-                continue
-            kept.append(c)
+        kept = [c for c in cookies if c.get('domain') in _DIRECT_DOMAINS]
         data = {
             'base_url': self.base_url,
             'username': username,
@@ -313,10 +344,14 @@ class JW_Session:
             (page_html, '') 成功； (None, err_msg) 失败（err_msg 已可读）。
         """
         last = ''
-        ts = int(time.time() * 1000)
         for attempt in range(retries + 1):
             try:
-                return self._req('/xtgl/login_slogin.html?time=%d' % ts), ''
+                self._login_path = '/xtgl/login_slogin.html?time=%d' % int(time.time() * 1000)
+                return self._req(self._login_path), ''
+            except requests.exceptions.SSLError:
+                return None, '无法验证教务网站证书，请检查系统时间和校园网证书信任设置'
+            except ValueError as e:
+                return None, str(e)
             except requests.HTTPError as e:
                 code = getattr(getattr(e, 'response', None), 'status_code', 0)
                 # 404/5xx 视为瞬时故障可重试；4xx（除 404）是请求本身有问题，不重试
@@ -329,7 +364,6 @@ class JW_Session:
                 last = f'{type(e).__name__}: {e}'
             if attempt < retries:
                 time.sleep(1.0 + attempt * 0.5)
-                ts = int(time.time() * 1000)
         return None, f'{last}；请等 30 秒左右再试（勿连续点击，避免加重限流）'
 
     @staticmethod
@@ -366,69 +400,34 @@ class JW_Session:
 
     @staticmethod
     def _extract_form_fields(html):
-        """解析登录页表单内**所有** input 的 name/value。
-
-        2026-09-12 依据官网 login.js 的 `document.forms[0].submit()`：浏览器原生
-        表单提交会把表单内**全部** input 一起发出，包括值为空串的上下文字段
-        （xxdm 学校代码 / scene_id / dlsbsdsj / yzcskz / userPolicyOn ...）。
-        我们此前只发 5 个字段（csrftoken/language/ydType/yhm/mm），即使凭据正确
-        也可能因缺少上下文被拒（表现为「用户名或密码不正确」）。
-
-        dict 取**首个**出现的值：表单里有两个 name=mm 的 input（隐藏防填充 +
-        可见），首个是隐藏框、值为空，由调用方用密文覆盖。
-        """
-        fields = {}
-        if not isinstance(html, str):
-            return fields
-        for m in re.finditer(r'<input[^>]*>', html, re.I):
-            tag = m.group(0)
-            n = re.search(r'name=["\']([^"\']+)["\']', tag, re.I)
-            if not n:
-                continue
-            v = re.search(r'value=["\']([^"\']*)["\']', tag, re.I)
-            fields.setdefault(n.group(1), v.group(1) if v else '')
-        return fields
+        return _LoginForm().parse(html)
 
     def login_by_requests(self, username='', password=''):
-        """直连 RSA 登录（唯一登录入口）。
-
-        2026-09-11：学校已取消滑块验证码，此路径可直接登录成功。
-        旧版曾有 login_with_playwright() 作兜底，现已移除（见文件头说明）。
-
-        ⚠️ 登录页 hidden `yzcskz=5`（2026-09-11 高峰期实读）：
-        **用户名密码输错 5 次后弹出图片验证码**。连续失败时请先用
-        restore_from_session_file() 或到教务官网浏览器登录一次，
-        否则直连会被验证码拦死（我们不带验证码字段）。
-
-        返回 True 表示已登录；False 表示用户名/密码错误或响应异常，
-        具体原因看 self._login_error。
-        """
+        """按本次教务登录页的密码开关提交一次，不猜测重试。"""
         self._login_error = ''
         try:
-            ts = int(time.time() * 1000)
-            # 登录页带重试取回：晚高峰教务会间歇性回 404（2026-09-11 21:04 实测）
             page, page_err = self._fetch_login_page()
             if page is None:
                 self._login_error = page_err
                 return False
-            m = re.search(r'name="csrftoken"\s+value="([^"]+)"', page)
-            if not m:
-                # 页面可能被限流/返回错误页（UA 不对时教务回 404 空页，
-                # 2026-09-11 实测），如实记录而不是当"密码错误"
+            parser = _LoginForm()
+            form = parser.parse(page)
+            if not form.get('csrftoken'):
                 self._login_error = '登录页未取到 csrftoken（页面异常或被限流）'
                 return False
-            self._get_public_key()
-            enc = self._encrypt_password(password)
-            # ⚠️ 这里**不能**再插入任何教务请求：公钥按请求轮换，
-            # 加密后到提交之间多打一个请求会刷新教务侧密钥，密文随即失效。
-            # 与官网原生表单提交等价：带上表单内全部 input，
-            # 再用真实凭据覆盖 yhm / mm（csrf 用我们解析到的值）
-            form = self._extract_form_fields(page)
-            form['csrftoken'] = m.group(1)
+            mode = parser.password_mode if parser.password_mode is not None else form.get('mmsfjm')
+            if mode == '0':
+                if self.base_url != BASE_URL or not self.sess.verify:
+                    self._login_error = '请通过受信任的教务 HTTPS 地址登录'
+                    return False
+                form['mm'] = password
+            else:
+                # 公钥按请求轮换，加密后到提交之间不能插入其他请求。
+                self._get_public_key()
+                form['mm'] = self._encrypt_password(password)
             form['yhm'] = username
-            form['mm'] = enc
             form.setdefault('language', 'zh_CN')
-            url = '%s/xtgl/login_slogin.html?time=%d' % (self.base_url, int(time.time() * 1000))
+            url = urljoin(self.base_url, self._login_path)
             resp = self.sess.post(
                 url,
                 data=form,
@@ -449,105 +448,70 @@ class JW_Session:
                 allow_redirects=True,
                 timeout=15,
             )
-            # 登录失败的判定只留「被弹回登录页」——原先还会匹配 captcha/slider/验证码
-            # 关键词，但选课页本身就有 .captcha_modal 样式类，会误判成功登录为失败。
-            if 'login_slogin' in resp.url:
-                # 优先透传教务原话（「用户名或密码不正确」等），它比我们的推断精确得多
-                hint = self._extract_login_hint(resp.text)
-                self._login_error = hint or (
-                    '被教务弹回登录页（学号或密码错误；若已连续多次失败，'
-                    '可能触发输错5次出验证码控制，请到教务官网登录一次后再试）')
+            landing = urlsplit(resp.url).path
+            if resp.status_code != 200:
+                self._login_error = f'教务登录请求返回 HTTP {resp.status_code}，请稍后再试'
                 return False
-            if 'index' in resp.url or len(resp.text or '') > 1000:
+            if not resp.url.startswith(self.base_url + '/'):
+                self._login_error = '未进入教务系统，请检查校园网连接'
+                return False
+            if 'login_slogin' in landing or _message_signal(resp.text) == 'session':
+                hint = self._extract_login_hint(resp.text)
+                self._login_error = (hint if hint and password not in hint else
+                                     '教务返回了登录页，请在教务官网检查是否需要验证')
+                return False
+            if landing in ('/xtgl/index_initMenu.html', '/index', _SELECTION_PATH) and resp.text.strip():
                 self.logged_in = True
                 self.username = username
                 cookies = [{'name': c.name, 'value': c.value, 'domain': c.domain, 'path': c.path or '/'} for c in self.sess.cookies]
                 self._save_session(cookies, username)
                 self.start_heartbeat()
                 return True
-            self._login_error = f'登录响应异常：url={resp.url[:80]} len={len(resp.text or "")}'
-        except Exception as e:
-            # 不再静默：超时/网络/代理问题都会到这里，必须给上层可读的原因
-            self._login_error = f'{type(e).__name__}: {e}'
-        return False
-
-    def login_by_webvpn(self, username='', password=''):
-        """webvpn + CAS 统一认证登录（**绕开教务直连登录接口**）。
-
-        2026-09-14 实测：教务 `/xtgl/login_slogin.html` 直连登录对某些来源一律回
-        「用户名或密码不正确」——即使凭据正确、且改用官网 jsbn 原版密文提交同样被拒
-        （见 .workbuddy/memory 第二十五节）。而走学校 webvpn + CAS 统一认证可以正常
-        登录，且登录后选课首页 200/34KB、选课族接口返回正常 JSON。
-
-        登录成功后 base_url 切到 webvpn 代理域名；由于所有端点都是相对路径 +
-        `urljoin(self.base_url, path)`，其余代码无需改动即自适应。
-        """
-        self._login_error = ''
-        try:
-            from webvpn_cas import (login_cas, login_ijw, verify_ijw,
-                                    cookies_to_dicts, new_session, IJW_BASE)
-            s = new_session()
-            login_cas(s, username, password)
-            login_ijw(s)
-            if not verify_ijw(s):
-                self._login_error = 'webvpn 单点登录后教务会话无效'
-                return False
-            self.sess = s
-            self.base_url = IJW_BASE
-            self.logged_in = True
-            self.username = username
-            self._save_session(cookies_to_dicts(s), username)
-            self.start_heartbeat()
-            return True
-        except ImportError as e:
-            self._login_error = f'webvpn 模块不可用: {e}'
-        except Exception as e:
-            self._login_error = f'{type(e).__name__}: {e}'
+            self._login_error = '未进入教务首页，请在教务官网确认登录状态'
+        except requests.Timeout:
+            self._login_error = '连接教务系统超时，请检查校园网连接'
+        except requests.exceptions.SSLError:
+            self._login_error = '无法验证教务网站证书，请检查系统时间和校园网证书信任设置'
+        except Exception:
+            self._login_error = '教务登录请求未完成，请检查网络或稍后再试'
         return False
 
     def restore_from_session_file(self):
-        """从 session.json 复用 cookie 免密恢复会话（2026-09-11 高峰期实测有效）。
-
-        背景：Flask 重启后内存会话清空，前端掉登录页要求重新登录；而选课
-        高峰登录有「输错5次出验证码」控制（登录页 yzcskz=5），反复重登有
-        触发风险。磁盘 cookie 经实测仍然有效（选课首页 200/34KB 未弹回），
-        复用它可免密恢复 —— session.json 本就是正式机制，此前缺的只是
-        「使用它的路径」（旧 load_session 因 check_valid 接口下线被移除，
-        但 cookie 复用本身与那个下线接口无关）。
-
-        校验方式：带 cookie GET 选课首页（必须带 gnmkdm，否则 500），
-        未被弹回登录页即认定会话有效。仅通过校验才置 logged_in。
-        """
+        """仅恢复直连会话，旧 HTTP 会话也固定通过 HTTPS 校验。"""
         self._login_error = ''
         try:
             with open(self.session_file, encoding='utf-8') as f:
                 data = json.load(f)
-        except Exception as e:
-            self._login_error = f'读取 session.json 失败: {e}'
+        except FileNotFoundError:
             return False
-        # 2026-09-14：base_url 可能是 webvpn 代理域名（与默认直连不同），
-        # 必须按文件记录恢复，否则后续请求会打到直连域名、会话立即失效。
-        self.base_url = data.get('base_url') or self.base_url
-        n = 0
-        for c in data.get('cookies', []):
-            if 'hzcu.edu.cn' in (c.get('domain') or ''):
-                self.sess.cookies.set(c['name'], c['value'],
-                                      domain=c['domain'], path=c.get('path') or '/')
-                n += 1
-        if not n:
-            self._login_error = 'session.json 无效 cookie'
+        except (ValueError, OSError):
+            self._login_error = '无法读取本地会话，请重新登录'
             return False
+        if not isinstance(data, dict) or data.get('base_url', BASE_URL) not in (
+                BASE_URL, BASE_URL.replace('https:', 'http:')):
+            self._login_error = '旧会话不适用于教务直连，请重新登录'
+            return False
+        self.base_url = BASE_URL
+        cookies = data.get('cookies')
+        kept = [c for c in cookies if isinstance(c, dict) and c.get('name') and c.get('value')
+                and c.get('domain') in _DIRECT_DOMAINS] if isinstance(cookies, list) else []
+        if not kept:
+            self._login_error = '本地会话已失效（无有效 cookie），请重新登录'
+            return False
+        self._load_cookies(kept)
         try:
             r = self.sess.get(
-                f"{self.base_url}/xsxk/zzxkyzb_cxZzxkYzbIndex.html?gnmkdm=N253512&layout=default",
+                f"{self.base_url}{_SELECTION_PATH}?gnmkdm=N253512&layout=default",
                 timeout=10)
         except Exception as e:
-            self._login_error = f'{type(e).__name__}: {e}'
+            self._login_error = f'教务会话验证失败（{type(e).__name__}），请检查校园网连接'
             return False
         body = r.text or ''
-        # 弹回判定与 login_by_requests 同口径：只认 URL 被重定向到登录页
-        if 'login_slogin' in r.url or '用户登录' in body:
-            self._login_error = '本地会话已失效（被弹回登录页）'
+        if (r.status_code != 200 or not r.url.startswith(BASE_URL + '/')
+                or urlsplit(r.url).path != _SELECTION_PATH
+                or _message_signal(body) == 'session'
+                or not re.search(r"""(?:name|id)\s*=\s*["'](?:iskxk|firstXkkzId|xkxnm|xkxqm)["']""", body, re.I)):
+            self._login_error = '本地会话已失效或未进入选课页，请重新登录'
             return False
         self.logged_in = True
         self.username = data.get('username')
