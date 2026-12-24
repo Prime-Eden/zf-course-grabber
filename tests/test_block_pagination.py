@@ -43,6 +43,71 @@ class ExtendedBlockPaginationTests(unittest.TestCase):
             return self.manager.search_courses(keyword, category_kklxdm='10',
                                                enrich=False, refresh=refresh, page_size=0)
 
+    def detail_flags(self, cid='C0', block='10'):
+        with patch.object(self.manager, '_xk_req', return_value=(True, [], '')) as request:
+            self.manager._fetch_class_list(cid, kklxdm=block)
+        request.assert_called_once()
+        form = request.call_args.kwargs['data']
+        return {key: form[key] for key in ('cxbj', 'fxbj') if key in form}
+
+    def test_live_flags_survive_same_round_only_and_never_reach_disk(self):
+        self.windows = {1: self.windows[1][:3]}
+        flags = {'cxbj': 0, 'fxbj': '1'}
+        for row in self.windows[1]:
+            row.update(flags)
+        self.manager.session.student_info.update(cxbj='old', fxbj='old')
+        self.search()
+        self.assertEqual(self.starts, [1, 11])
+        self.assertEqual(self.detail_flags(), flags)
+        self.assertEqual(self.detail_flags('C1'), {})
+        self.assertEqual(self.detail_flags(block='20'), {})
+        self.assertEqual(self.detail_flags(block=None), {})
+        for key in flags:
+            self.assertNotIn(key, str(course_cache.raw_dump()))
+        prime_context(self.manager, self.context['term'])
+        self.assertEqual(self.detail_flags(), flags)
+        self.manager.session.student_info['xklc'] = '2'
+        prime_context(self.manager, self.context['term'])
+        self.assertEqual(self.detail_flags(), {})
+        self.search(refresh=True)
+        self.assertEqual(self.detail_flags(), flags)
+        prime_context(self.manager, ('2030', '3'))
+        self.assertEqual(self.detail_flags(), {})
+
+    def test_flags_require_consistent_live_rows(self):
+        self.windows = {1: self.windows[1][:3]}
+        for row in self.windows[1]:
+            row.update(cxbj='1', fxbj=0)
+        self.search()
+        self.assertEqual(self.detail_flags(), {'cxbj': '1', 'fxbj': 0})
+        self.manager.clear_block_cache()
+        self.search()
+        self.assertEqual(self.starts, [1, 11])
+        self.assertEqual(self.detail_flags(), {})
+        for change in (dict(cxbj='0'), dict(fxbj=''), dict(cxbj=[]),
+                       dict(kklxdm='20'), dict(xklc='2'), dict(xkxnm='2030')):
+            with self.subTest(change=change), patch.dict(self.windows[1][1], change):
+                self.search(refresh=True)
+                self.assertEqual(self.detail_flags(), {})
+
+    def test_partial_refresh_and_import_cannot_supply_flags(self):
+        self.windows = {1: self.windows[1][:3]}
+        for row in self.windows[1]:
+            row.update(cxbj='1', fxbj='0')
+        self.search()
+        self.assertEqual(self.detail_flags(), {'cxbj': '1', 'fxbj': '0'})
+        _, error = self.manager._fetch_block_rows('10', max_windows=1)
+        self.assertTrue(error)
+        self.assertEqual(self.detail_flags(), {})
+        self.manager.clear_block_cache()
+        rows, entry = course_cache.get_block(*self.context['term'], '10')
+        for row in rows:
+            row.update(cxbj='imported', fxbj='imported')
+        with patch.object(course_cache, 'get_block', return_value=(rows, entry)):
+            self.assertEqual(self.search()['total'], 1)
+            self.assertEqual(self.detail_flags(), {})
+        self.assertEqual(self.starts, [1, 11, 1])
+
     def test_default_reaches_tail_and_cache_search_adds_no_requests(self):
         result = self.search()
         self.assertEqual((result['total'], result['raw_total']), (260, 569))

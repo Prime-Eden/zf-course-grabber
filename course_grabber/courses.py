@@ -606,6 +606,13 @@ class CourseManager:
     def _publish_selection(self, context):
         # Caller holds _task_lock. Publishing never acquires the cache lock or performs IO.
         term = context['term']
+        previous = self._selection_context
+        # 查班标记仅来自本轮实时列表，不进入课程行、磁盘或导入数据。
+        context['class_flags'] = {}
+        if (previous and previous['term'] == term and not context['phase_error']
+                and context['generation'] == previous['generation'] + 1
+                and self._round(previous) == self._round(context)):
+            context['class_flags'] = previous['class_flags']
         if term and term != (self.xnm, self.xqm):
             self.stop_monitoring()
             self.xnm, self.xqm = term
@@ -731,6 +738,26 @@ class CourseManager:
         except Exception:
             pass
 
+    @staticmethod
+    def _collect_class_flags(flags, payload, kk, context):
+        if not isinstance(payload, dict) or not isinstance(payload.get('tmpList'), list):
+            return
+        year, semester = context['term']
+        expected = {'xkxnm': year, 'xkxqm': semester, 'kklxdm': kk,
+                    'xklc': context['fields'].get('xklc'), 'rwlx': context['fields'].get('rwlx')}
+        for row in payload['tmpList']:
+            cid = str(row.get('kch_id') or row.get('kch') or '')
+            if not cid:
+                continue
+            pair = (row.get('cxbj'), row.get('fxbj'))
+            # 同一课程跨窗口、跨班级必须一致。缺项或冲突后不再用后续行覆盖。
+            if (any(type(v) not in (str, int, float) or not str(v).strip() for v in pair)
+                    or any(k in row and str(row[k]) != v for k, v in expected.items())
+                    or flags.get(cid, pair) != pair):
+                flags[cid] = None
+            else:
+                flags[cid] = pair
+
     def _fetch_block_rows(self, kk, max_windows=BLOCK_MAX_WINDOWS, context=None, sample=False):
         """抓取某板块**全部**课程行：按 10 门课一个窗口步进，跨窗口并集去重。
 
@@ -749,6 +776,7 @@ class CourseManager:
         """
         context = context or self._read_context()
         rows, seen = [], set()
+        flags = {}
         sample_payload = None
         err = ''
         for w in range(1, max_windows + 1):
@@ -761,6 +789,7 @@ class CourseManager:
                 if not ok:
                     break
                 result = self._parse_list(payload)
+                self._collect_class_flags(flags, payload, kk, context)
                 if sample and w == 1:
                     sample_payload = payload
             except Exception as e:
@@ -777,6 +806,14 @@ class CourseManager:
                 break                       # 全是重复行：教务在原地打转，到此为止
         else:
             err = '课程列表达到窗口上限，结果未完整，请稍后重试'
+        with self._task_lock:
+            if self._context_current(context):
+                fields = context['fields']
+                if (not err and not context['phase_error'] and fields.get('xklc') and fields.get('rwlx')
+                        and any(cat['kklxdm'] == kk for cat in context['categories'])):
+                    context['class_flags'][kk] = flags
+                else:
+                    context['class_flags'].pop(kk, None)
         if sample and rows and not err:
             self._record_browse_sample(context, kk, 'list', sample_payload)
         return rows, err
@@ -844,6 +881,8 @@ class CourseManager:
         """清空课程块缓存（换轮次/学期或需要强制新鲜时用）。"""
         with self._block_cache_lock:
             self._block_cache.clear()
+            if self._selection_context:
+                self._selection_context['class_flags'].clear()
 
     def search_courses(self, keyword="", category_kklxdm=None, page=1,
                        enrich=False, distinct=True, page_size=SEARCH_PAGE_SIZE,
@@ -1474,6 +1513,9 @@ class CourseManager:
         data = {k: (ctx.get(k) or info.get(k, '') or ('0' if k == 'bklx_id' else ''))
                 for k in XK_CLASS_FIELDS}
         data["kch_id"] = course_id
+        pair = context['class_flags'].get(kklxdm, {}).get(str(course_id))
+        if pair is not None:
+            data['cxbj'], data['fxbj'] = pair
 
         def begin_read():
             with self._task_lock:
