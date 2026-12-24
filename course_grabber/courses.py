@@ -83,7 +83,7 @@ LIMITED_ENRICH_MAX = 12
 # search_courses docstring §2 实测表）。旧实现只查第一个窗口，板块里
 # 第 11 门之后的课全部漏掉（「数据结构」系列在板块 01 的第 2/3 窗）。
 BLOCK_WINDOW_SIZE = 10   # 每窗口跨 10 门课
-BLOCK_MAX_WINDOWS = 10    # 单板块最多抓 10 个窗口（≈100 门课），保险丝防失控
+BLOCK_MAX_WINDOWS = 100   # 单板块最多约 1000 门课，空窗口或无新增时提前结束
 # TTL 300s（2026-09-11 高峰期反馈「每次点击都在抓全板块」后由 60 加长）：
 # 列表仅用于浏览/板块反查，实时余量走班级详情与监控热路径，不受此缓存影响。
 # 前端有手动「刷新」按钮可强制绕过（refresh=True）。
@@ -705,7 +705,7 @@ class CourseManager:
 
         Returns:
             (rows, err)：rows 为去重后的行（沿用 _parse_list 键名，含 kklxdm）；
-            err 为致命错误文本（网络/会话/非 JSON），'' 表示正常到底。
+            err 为错误或触顶未完整的提示，'' 表示空窗口或无新增正常结束。
             出错时 rows 可能只有已抓到的部分（调用方判断后决定是否用旧缓存兜底）。
         """
         context = context or self._read_context()
@@ -736,6 +736,8 @@ class CourseManager:
             rows.extend(new)
             if not new:
                 break                       # 全是重复行：教务在原地打转，到此为止
+        else:
+            err = '课程列表达到窗口上限，结果未完整，请稍后重试'
         if sample and rows and not err:
             self._record_browse_sample(context, kk, 'list', sample_payload)
         return rows, err
