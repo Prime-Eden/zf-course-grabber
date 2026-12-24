@@ -394,9 +394,27 @@ class CourseManager:
 
     @staticmethod
     def _looks_logged_out(text):
-        return isinstance(text, str) and any(
-            k in text for k in ('login_slogin', '用户登录', '会话已过期', '重新登录')
-        )
+        if not isinstance(text, str):
+            return False
+        text = text.strip()
+        # 上层已提取 msg/message，不在原始课程列表里搜索登录提示。
+        if text.startswith(('{', '[')):
+            return False
+        if '<' in text:
+            # 正常入口和补头也包含处理会话失效的脚本。
+            text = re.sub(r'<!--.*?-->|<(script|style)\b[^>]*>.*?</\1\s*>', '',
+                          text, flags=re.I | re.S)
+            if re.search(r'<form\b[^>]*\saction\s*=\s*["\']?[^\s"\'<>]*login_slogin\b'
+                         r'|<title\b[^>]*>[^<]*用户登录\s*</title>', text, re.I):
+                return True
+            for form in re.findall(r'<form\b[^>]*>(.*?)</form\s*>', text, re.I | re.S):
+                if (re.search(r'<input\b[^>]*\sname\s*=\s*["\']?yhm\b', form, re.I)
+                        and re.search(r'<input\b[^>]*\stype\s*=\s*["\']?password\b', form, re.I)):
+                    return True
+            text = re.sub(r'<(td|option|textarea)\b[^>]*>.*?</\1\s*>', ' ', text, flags=re.I | re.S)
+            text = re.sub(r'<[^>]+>', ' ', text).strip()
+        return text in ('用户登录', '重新登录') or bool(re.search(
+            r'(?:会话|登录状态|登录)(?:已)?(?:过期|失效|超时)|请\s*重新登录', text))
 
     @staticmethod
     def _looks_throttled(text):
