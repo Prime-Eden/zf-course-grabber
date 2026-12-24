@@ -94,7 +94,6 @@ SEARCH_PAGE_SIZE = 10     # 自研分页默认每页课程数（distinct 聚合�
 # 高峰期页内 10 门课连发 10 个班级请求必触发教务限流（连续 >5 次被拒），
 # 缓存 + 限流早停是「容量不可查」的解药。
 CLASS_CACHE_TTL = 30
-CLASS_DETAIL_ZERO = '班级详情返回 "0"，无法判断余量'
 
 # 说明：rwlx/xklc 默认值取自 VanceCoursePro 的成功抓包（HAR），是"请求"参数。
 # 学长 2026/1 缓存里观测到的 rwlx=1/xklc=2 是"响应"字段，不代表请求该这么发。
@@ -444,6 +443,10 @@ class CourseManager:
             except ValueError:
                 # 非 JSON 的登录页、验证页和限流提示仍需先分类。
                 invalid_json = True
+        # 官网查班回调将 0 判为 JS-1 非法访问。其他接口不沿用此约定。
+        if path.partition('?')[0] == XK_CLASSES and (
+                payload == '0' or (type(payload) in (int, float) and payload == 0)):
+            return None, 'verification', 0
         message = payload if isinstance(payload, str) else text
         if isinstance(payload, dict):
             message = payload.get('msg') or payload.get('message') or text
@@ -1344,7 +1347,7 @@ class CourseManager:
         classes = class_payload.get("classes", [])
         if not classes:
             err = class_payload.get('error', '') or ''
-            if err in ('session', 'throttle', 'network', CLASS_DETAIL_ZERO) or 'login' in err.lower():
+            if err in ('session', 'throttle', 'network') or 'login' in err.lower():
                 summary = {'session': '会话已过期，请重新登录',
                            'throttle': '请求过于频繁，已自动降速',
                            'network': '网络异常，正在重试'}.get(err, err)
@@ -1499,8 +1502,6 @@ class CourseManager:
             return {"classes": [], "error": err}
         if not self._context_current(context):
             return {"classes": [], "error": "上下文已变化，请重新查询"}
-        if payload == '0':
-            return {"classes": [], "error": CLASS_DETAIL_ZERO}
         result = {"classes": self._parse_classes(payload)["classes"]}
         if use_cache and run is None and (xnm, xqm) == context['term'] and result['classes']:
             self._record_browse_sample(context, ctx['kklxdm'], 'classes', (course_id, payload))
@@ -1550,7 +1551,7 @@ class CourseManager:
         教务限流严格（连续 >5 次请求会被拒），因此：
           - 走 _xk_req 的闸门（并发上限 + 最小间隔）
           - 走 30s 班级缓存（2026-09-11：翻页回来 / 重复补齐不再重复打教务）
-          - 限流/会话失效**立即早停**：剩余课程直接标 error 不再发请求，
+          - 限流/会话失效/访问被拒**立即早停**：剩余课程直接标 error 不再发请求，
             避免火上浇油（此前 10 门连发必触发限流，表现为「容量不可查」）
           - 默认最多补 LIMITED_ENRICH_MAX 门，避免一次拖太久
           - 单门失败不影响其余（返回 error 字段）
@@ -1587,7 +1588,7 @@ class CourseManager:
             if r.get("error"):
                 err = r["error"]
                 out[cid] = {"error": err, "classes": []}
-                if err in ("throttle", "session"):
+                if err in ("throttle", "session", "verification"):
                     fatal_err = err
                 continue
             classes = r.get("classes") or []

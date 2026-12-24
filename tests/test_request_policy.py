@@ -44,6 +44,8 @@ class RequestPolicyTests(unittest.TestCase):
             (courses.XK_HEAD, page, False, ''),
             (courses.XK_DISPLAY, json.dumps({'tmpList': [course]}, ensure_ascii=False), False, ''),
             (courses.XK_CLASSES, json.dumps([course], ensure_ascii=False), True, ''),
+            (courses.XK_DISPLAY, '"0"', True, ''),
+            (courses.XK_DISPLAY, '0', True, ''),
             (courses.XK_INDEX, '<td>用户登录与重新登录</td>', False, ''),
             (courses.XK_DISPLAY, '<td>会话已过期，请重新登录</td>', False, ''),
             (courses.XK_HEAD, '<form action="/xtgl/login_slogin.html"><input name="yhm"></form>', False, 'session'),

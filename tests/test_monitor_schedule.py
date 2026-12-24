@@ -50,15 +50,30 @@ class MonitorScheduleTests(unittest.TestCase):
         self.assertEqual(delays[0], 0)
         return delays[1]
 
-    def test_zero_detail_backs_off_without_writing_or_caching(self):
-        self.session._req.side_effect = ['"0"', '"0"', '[]']
-        self.assertGreaterEqual(self.run_one_cycle(), 2)
-        self.assertIn('0', self.manager.tasks['0'].last_result)
-        self.assertEqual(self.session._req.call_count, 1)
-        fetch = self.manager._fetch_class_list
-        self.assertIn('error', fetch('0', kklxdm='10', use_cache=True))
-        self.assertEqual(fetch('0', kklxdm='10', use_cache=True), {'classes': []})
-        self.assertEqual(self.session._req.call_count, 3)
+    def test_zero_detail_stops_monitors_without_retry_or_write(self):
+        self.session._req.return_value = '"0"'
+        for cid in ('A', 'B'):
+            self.manager.add_course(cid, kklxdm='10')
+            self.manager.start_task(cid)
+        run = self.manager._stop_events['A']
+        with patch.object(run, 'wait', side_effect=[False, True]):
+            self.manager._watch_loop('A', run)
+        self.session._req.assert_called_once()
+        self.assertEqual(self.manager.selection_state, 'verification')
+        for task in self.manager.tasks.values():
+            self.assertEqual(task.status, courses.TaskStatus.STOPPED)
+            self.assertIn('拒绝访问', task.last_message)
+
+    def test_numeric_zero_stops_enrichment_without_caching(self):
+        self.session._req.return_value = '0'
+        result = self.manager.enrich_courses(['A', 'B'])
+        self.session._req.assert_called_once()
+        self.assertEqual(result, {cid: {'classes': [], 'error': 'verification'} for cid in ('A', 'B')})
+        self.assertFalse(self.manager._class_cache)
+
+    def test_empty_detail_is_valid(self):
+        self.session._req.return_value = '[]'
+        self.assertEqual(self.manager._fetch_class_list('A'), {'classes': []})
 
     def test_queue_and_response_are_not_added_to_period(self):
         courses._xk_last[0] = self.clock
