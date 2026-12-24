@@ -28,7 +28,7 @@ class BrowseSampleTests(unittest.TestCase):
                              'token': self.secret}) + (
             '<a role="tab" onclick="queryCourse(this,\'01\',\'ROUND_PRIVATE\')">PRIVATE_SENTINEL</a>')
         self.head = hidden({'xkxnm': '2026', 'xkxqm': '3', 'rwlx': '1', 'xklc': '1',
-                            'username': self.secret})
+                            'isinxksj': '1', 'username': self.secret})
         self.listing = {'flag': '1', 'tmpList': [
             {'kch_id': 'ORIGINAL_COURSE', 'jxb_id': f'ORIGINAL_CLASS{i}',
              'kcmc': self.secret, 'student': self.secret} for i in range(5)],

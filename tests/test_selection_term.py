@@ -66,6 +66,24 @@ class SelectionTermTests(unittest.TestCase):
             return json.dumps([])
         return {'tmpList': []} if expect_json else '{"flag":"1"}'
 
+    def test_browsable_round_outside_selection_window(self):
+        self.head = inputs(rwlx='1', xklc='2', xklcmc='第2轮', isinxksj='0',
+                           xkkssj='2030-03-01 09:00:00', xkjssj='2030-03-02 17:00:00')
+        health = self.manager.health()
+        self.assertTrue(health['ok'] and health['categories'])
+        self.assertFalse(health['selection']['open'])
+        self.assertEqual(health['selection']['state'], 'not_open')
+        for field in ('可浏览', '未开放', '第2轮', '2030-03-01 09:00:00', '2030-03-02 17:00:00'):
+            self.assertIn(field, health['message'])
+        context = self.manager._selection_context
+        self.assertIsNone(context['phase'])
+        self.assertFalse(self.manager._context_current(context, write=True))
+
+    def test_missing_window_flag_does_not_authorize_writes(self):
+        self.head = inputs(rwlx='1', xklc='2', xklcmc='第2轮')
+        self.assertFalse(self.manager.health()['selection']['open'])
+        self.assertFalse(self.manager._context_current(self.manager._selection_context, write=True))
+
     def test_fresh_fields_override_stale_tab_and_sync_never_writes(self):
         self.manager._init_selection(force=True)
         self.assertEqual((self.manager.xnm, self.manager.xqm), ('2030', '3'))
