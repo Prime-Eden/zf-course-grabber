@@ -305,8 +305,15 @@ def api_course_detail(cid):
         return jsonify({'ok': False, 'error': 'Not logged in'})
     try:
         context = _selection_context(cm, request.args)
-        return jsonify({'ok': True, 'generation': context['generation'],
-                        **cm.get_course_detail(cid, context=context)})
+        generation = context['generation']
+        kk = request.args.get('kklxdm')
+        if not cm._context_current(context):
+            return jsonify(ok=False, generation=generation, error='选课上下文已失效，请刷新入口')
+        if kk and not any(cat['kklxdm'] == kk for cat in context['categories']):
+            return jsonify(ok=False, generation=generation, error='当前选课入口没有该板块')
+        detail = cm.get_course_detail(cid, kklxdm=kk, context=context)
+        # 拒绝访问会使服务端代次递增，仍按请求代次把原提示返回给对应页面。
+        return jsonify(ok=not detail.get('error'), generation=generation, **detail)
     except ValueError as exc:
         return jsonify({'ok': False, 'error': str(exc)})
 

@@ -265,6 +265,69 @@ class SelectionTermTests(unittest.TestCase):
         self.assertEqual((record['write_id'], record['xnm'], record['state']),
                          (selected['write_id'], '2030', 'success'))
 
+    def test_detail_uses_current_round_and_explicit_block(self):
+        self.manager.session.student_info['xklc'] = '99'
+        client = self.detail_client()
+        self.index += """<a role="tab" onclick="queryCourse(this,'20','K20')">Other</a>"""
+        for head, expected in ((self.head, '2'), (inputs(rwlx='1'), '')):
+            self.head = head
+            self.manager._init_selection(force=True)
+            self.calls.clear()
+            result = client.get('/api/course/C?kklxdm=20').get_json()
+            self.assertTrue(result['ok'])
+            self.assertEqual(len(self.calls), 1)
+            path, form = self.calls[0]
+            self.assertIn(courses.XK_CLASSES, path)
+            self.assertEqual((form['kklxdm'], form['xkkz_id'], form['xklc']), ('20', 'K20', expected))
+
+    def test_detail_rejects_unknown_block_and_keeps_legacy_lookup(self):
+        self.manager._init_selection(force=True)
+        client = self.detail_client()
+        self.calls.clear()
+        with patch.object(self.manager, '_category_code', return_value='10') as lookup:
+            self.assertFalse(client.get('/api/course/C?kklxdm=99').get_json()['ok'])
+            self.assertFalse(self.calls)
+            lookup.assert_not_called()
+            self.assertTrue(client.get('/api/course/C').get_json()['ok'])
+            lookup.assert_called_once()
+            self.assertEqual(len(self.calls), 1)
+
+    def test_detail_does_not_send_after_round_refresh_in_queue(self):
+        self.manager._init_selection(force=True)
+        self.calls.clear()
+        client = self.detail_client()
+        with patch.object(courses, 'xk_gate') as gate:
+            gate.return_value.__enter__.side_effect = lambda: prime_context(self.manager)
+            result = client.get('/api/course/C?kklxdm=10').get_json()
+        self.assertFalse(result['ok'])
+        self.assertFalse(self.calls)
+
+    def test_detail_denial_preserves_message_and_request_generation(self):
+        self.manager._init_selection(force=True)
+        generation = self.manager._term_info()['generation']
+        client = self.detail_client()
+        url = f'/api/course/C?kklxdm=10&generation={generation}'
+        with patch.object(self.manager.session, '_req', return_value='"0"') as request:
+            result = client.get(url).get_json()
+            self.assertFalse(result['ok'])
+            self.assertEqual(result['generation'], generation)
+            self.assertEqual(result['error'], 'verification')
+            self.assertIn('拒绝访问', result['message'])
+            self.assertEqual(result['message'], self.manager.selection_message)
+            self.assertNotEqual(self.manager._term_info()['generation'], generation)
+            self.assertFalse(client.get(url).get_json()['ok'])
+            request.assert_called_once()
+
+    def detail_client(self):
+        sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'course_grabber'))
+        self.addCleanup(sys.path.pop, 0)
+        with patch('builtins.open', mock_open(read_data='offline-test-key')):
+            import app as app_module
+        cm = patch.object(app_module, '_cm', return_value=(SimpleNamespace(), self.manager))
+        cm.start()
+        self.addCleanup(cm.stop)
+        return app_module.app.test_client()
+
     def test_confirmation_requires_displayed_generation(self):
         sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'course_grabber'))
         self.addCleanup(sys.path.pop, 0)

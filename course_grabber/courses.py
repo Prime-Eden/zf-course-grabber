@@ -140,7 +140,9 @@ XK_PART_FIELDS = ('bklx_id', 'xqh_id', 'zyfx_id', 'njdm_id', 'bh_id', 'xbm',
 
 XK_CLASS_FIELDS = ('bklx_id', 'xkxnm', 'xkxqm', 'xkkz_id', 'xqh_id', 'zyfx_id',
                    'njdm_id', 'bh_id', 'xbm', 'xslbdm', 'ccdm', 'xsbj',
-                   'kklxdm', 'kkbk', 'rwlx', 'zyh_id')
+                   'kklxdm', 'kkbk', 'rwlx', 'xklc', 'zyh_id')
+
+VERIFICATION_MESSAGE = '教务拒绝访问或要求验证，请到官网核实后重新启动'
 
 
 # ---- 选课请求闸门：限流 + 重试 + 错误分类 ----
@@ -465,7 +467,7 @@ class CourseManager:
     def _stop_for_access_check(self, reason):
         with self._task_lock:
             message = ('教务会话已失效，请重新登录' if reason == 'session'
-                       else '教务拒绝访问或要求验证，请到官网核实后重新启动')
+                       else VERIFICATION_MESSAGE)
             self._selection_generation += 1
             self._initialized = self.selection_open = False
             self.selection_state = reason
@@ -1475,6 +1477,8 @@ class CourseManager:
 
         def begin_read():
             with self._task_lock:
+                if run is None:
+                    return self._context_current(context)
                 if not self._eligible(course_id, run, context):
                     return False
                 run.read_started = time.perf_counter()
@@ -1487,9 +1491,11 @@ class CourseManager:
             method="POST",
             expect_json=True,
             data=data,
-            before_send=begin_read if run is not None else None,
+            before_send=begin_read,
         )
         if not ok:
+            if err == 'verification':
+                return {"classes": [], "error": err, "message": VERIFICATION_MESSAGE}
             # 限流/网络是瞬时失败，旧数据聊胜于无（前端标「缓存余量」）；
             # 会话失效必须如实上报，否则用户不知道该重登。
             if use_cache and err in ("throttle", "network"):
