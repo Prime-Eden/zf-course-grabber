@@ -1349,7 +1349,7 @@ class CourseManager:
         classes = class_payload.get("classes", [])
         if not classes:
             err = class_payload.get('error', '') or ''
-            if err in ('session', 'throttle', 'network') or 'login' in err.lower():
+            if err:
                 summary = {'session': '会话已过期，请重新登录',
                            'throttle': '请求过于频繁，已自动降速',
                            'network': '网络异常，正在重试'}.get(err, err)
@@ -1508,7 +1508,10 @@ class CourseManager:
             return {"classes": [], "error": err}
         if not self._context_current(context):
             return {"classes": [], "error": "上下文已变化，请重新查询"}
-        result = {"classes": self._parse_classes(payload)["classes"]}
+        parsed = self._parse_classes(payload)
+        if parsed.get("error"):
+            return parsed
+        result = {"classes": parsed["classes"]}
         if use_cache and run is None and (xnm, xqm) == context['term'] and result['classes']:
             self._record_browse_sample(context, ctx['kklxdm'], 'classes', (course_id, payload))
         if use_cache:

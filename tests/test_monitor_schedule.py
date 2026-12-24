@@ -75,6 +75,31 @@ class MonitorScheduleTests(unittest.TestCase):
         self.session._req.return_value = '[]'
         self.assertEqual(self.manager._fetch_class_list('A'), {'classes': []})
 
+    def test_incomplete_classes_do_not_report_availability(self):
+        valid = {'jxb_id': 'J', 'jxbrl': 45, 'yxzrs': 0}
+        for row in ({}, 'unknown', [], {'jxb_id': 'J', 'jxbrl': 45},
+                    {'jxb_id': 'J', 'yxzrs': 0}, dict(valid, jxb_id=' '),
+                    dict(valid, yxzrs='1人'), dict(valid, jxbrl=None),
+                    dict(valid, yxzrs=False), dict(valid, jxbrl=-1)):
+            with self.subTest(row=row):
+                result = self.manager._parse_classes([row, valid])
+                self.assertIn('error', result)
+                self.assertFalse(result['classes'])
+        for zero in (0, 0.0, '0'):
+            with self.subTest(zero=zero):
+                available, full = self.manager._parse_classes(
+                    [dict(valid, yxzrs=zero), dict(valid, jxbrl=zero)])['classes']
+                self.assertEqual(available['remaining'], 45)
+                self.assertTrue(full['is_full'])
+
+    def test_missing_count_backs_off_without_submitting(self):
+        self.session._req.side_effect = ['[{"jxb_id":"J","jxbrl":45}]']
+        with patch.object(self.manager, '_submit_select') as submit:
+            self.assertGreaterEqual(self.run_one_cycle(), 2)
+            submit.assert_not_called()
+        self.session._req.assert_called_once()
+        self.assertIn('无法判断余量', self.manager.tasks['0'].last_result)
+
     def test_queue_and_response_are_not_added_to_period(self):
         courses._xk_last[0] = self.clock
         self.assertAlmostEqual(self.run_one_cycle(duration=.04), .06)

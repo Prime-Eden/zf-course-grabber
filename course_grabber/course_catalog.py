@@ -257,26 +257,37 @@ def _table_rows(payload):
         yield [re.sub(r"<[^>]+>", "", cell).strip() for cell in cells]
 
 
+def _class_count(value):
+    if isinstance(value, float) and value.is_integer():
+        value = int(value)
+    if isinstance(value, str) and re.fullmatch(r'[0-9]+', value.strip()):
+        value = int(value)
+    if type(value) is not int or value < 0:
+        raise ValueError('班级人数无效')
+    return value
+
+
 def class_item(item):
     """班级列表单条原始记录 -> 结构化 dict（键名已用 2026/1 真实数据核对）。"""
-    cap = str(item.get("jxbrl") or "0")
-    sel = str(item.get("yxzrs") or "0")
-    try:
-        remaining = max(0, int(re.sub(r"[^\d]", "", cap) or "0")
-                        - int(re.sub(r"[^\d]", "", sel) or "0"))
-    except ValueError:
-        remaining = 0
+    if not isinstance(item, dict):
+        raise ValueError('班级记录无效')
+    class_id = item.get("do_jxb_id") or item.get("jxb_id")
+    if not isinstance(class_id, str) or not class_id.strip():
+        raise ValueError('缺少教学班号')
+    cap = _class_count(item.get("jxbrl"))
+    sel = _class_count(item.get("yxzrs"))
+    remaining = max(0, cap - sel)
     sksj = item.get("sksj") or ""
     return {
         # 本校区 jxb_id 与 do_jxb_id 同值，提交以 do_jxb_id 为准
-        "jxb_id": item.get("do_jxb_id") or item.get("jxb_id") or "",
+        "jxb_id": class_id,
         "teacher": item.get("jsxx") or "",
         "time": sksj,
         "location": item.get("jxdd") or "",
         # ponytail: 真实数据中 kcxqz/zcm 不存在，周次只在 sksj 的 {..} 内
         "weeks": parse_weeks(sksj) or item.get("jxbzls") or "",
-        "capacity": cap,
-        "selected": sel,
+        "capacity": str(cap),
+        "selected": str(sel),
         "remaining": remaining,
         "is_full": remaining <= 0,
         "extra": {
@@ -296,20 +307,30 @@ def class_item(item):
 
 
 def parse_classes(payload):
-    if isinstance(payload, list):
-        classes = [class_item(item) for item in payload]
-        return {"classes": classes, "total": len(classes)}
+    error = {"classes": [], "error": "班级数据异常，无法判断余量，请核对教学班号和人数"}
+    try:
+        if isinstance(payload, list):
+            classes = [class_item(item) for item in payload]
+            return {"classes": classes, "total": len(classes)}
 
-    classes = []
-    for cells in _table_rows(payload):
-        if len(cells) >= 8:
+        classes = []
+        for cells in _table_rows(payload):
+            if not cells:
+                continue
+            if len(cells) < 9 or not cells[0]:
+                return error
             classes.append({
                 "jxb_id": cells[0],
                 "teacher": cells[3],
                 "time": cells[4],
                 "location": cells[5],
                 "weeks": cells[6],
-                "capacity": cells[7],
-                "selected": cells[8] if len(cells) > 8 else "",
+                "capacity": str(_class_count(cells[7])),
+                "selected": str(_class_count(cells[8])),
             })
+        if not classes:
+            return error
+    except ValueError:
+        # 不跳过异常项，以免按备选顺序误投后续班级。
+        return error
     return {"classes": classes, "total": len(classes)}

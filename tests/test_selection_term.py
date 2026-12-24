@@ -292,6 +292,17 @@ class SelectionTermTests(unittest.TestCase):
             lookup.assert_called_once()
             self.assertEqual(len(self.calls), 1)
 
+    def test_invalid_detail_returns_visible_error_without_caching(self):
+        self.manager._init_selection(force=True)
+        client = self.detail_client()
+        for body in ('null', '{}', '["unknown"]', '[[]]', '[{}]'):
+            with self.subTest(body=body), patch.object(self.manager.session, '_req', return_value=body) as request:
+                result = client.get('/api/course/C?kklxdm=10').get_json()
+                self.assertFalse(result['ok'])
+                self.assertIn('无法判断余量', result['error'])
+                self.assertFalse(self.manager._class_cache)
+                request.assert_called_once()
+
     def test_detail_does_not_send_after_round_refresh_in_queue(self):
         self.manager._init_selection(force=True)
         self.calls.clear()
