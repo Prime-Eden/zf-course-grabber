@@ -646,7 +646,7 @@ let selectionTermKey='', searchSequence=0;
 function acceptSelectionTerm(term){
   if(!term)return;
   const key=[term.xnm,term.xqm,term.generation].join('|');
-  if(key!==selectionTermKey){selectionTermKey=key;searchSequence++;enrichToken++;pageCache={};lastSearchData=null;xkEvents=[];xkLoaded=false;}
+  if(key!==selectionTermKey){selectionTermKey=key;searchSequence++;pageCache={};lastSearchData=null;xkEvents=[];xkLoaded=false;}
 }
 function selectionPayload(){
   if(!lastSearchData||!lastSearchData.term)throw new Error('请先查询当前目标学期课程');
@@ -726,19 +726,25 @@ function renderCatTabs(){const c=document.getElementById('catTabs');let h='<div 
 
 function setCat(k){activeKklxdm=k;renderCatTabs();document.getElementById('catLabel').textContent=categories.find(c=>c.kklxdm===k)?.name||'全部课程';doSearch()}
 
-/* 自研分页：后端整板块抓取→聚合→本地切片（教务不回真实总数）。
-   列表阶段走后端块缓存（5 分钟），余量由 enrichCurrentPage() 异步补 ——
-   翻页不再等 10 门课的班级查询，秒开。 */
+/* 整板块搜索，本地分页。仅在展开课程时查询教学班。 */
 let pageCache={};   // {板块|每页数|页号[|关键词]: 搜索结果} 翻回已看过的页直接渲染
 function pageKey(page){return selectionTermKey+'|'+activeKklxdm+'|'+searchPageSize+'|'+page}
 
 async function doSearch(page,refresh){const sequence=++searchSequence;searchPage=page||1;const kw=document.getElementById('searchKw').value.trim();const c=document.getElementById('searchRes');
+  lastSearchData=null;
   c.innerHTML='<div class="empty">查询中…</div>';try{
   // page_size:0 => 后端一次返回**全部**课程；此后翻页走本地切片（goPage），零请求。
   // 2026-09-14：原实现每次翻页都发请求，块缓存一过期就要重抓整板块（2~3 秒）。
-  const r=await fetch('/api/search',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({keyword:kw,kklxdm:activeKklxdm,page:1,page_size:0,refresh:!!refresh,distinct:true,enrich:false})});const d=await r.json();if(sequence!==searchSequence)return;if(d.term)acceptSelectionTerm({...d.term,generation:d.generation});if(d.ok===false){c.innerHTML='<div class="empty">'+esc(d.error||await explainFailure('查询失败'))+'</div>';return}
-if(d.error&&!(d.courses&&d.courses.length)){c.innerHTML='<div class="empty">'+esc(d.error)+'</div>';return}
-renderResults(d);enrichCurrentPage()}catch(e){c.innerHTML='<div class="empty">'+esc(e.message||'网络错误')+'</div>'}}
+  const r=await fetch('/api/search',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({keyword:kw,kklxdm:activeKklxdm,page:1,page_size:0,refresh:!!refresh,distinct:true,enrich:false})});const d=await r.json();if(sequence!==searchSequence)return;
+  if(d.ok===false){
+    const message=d.message||d.error||await explainFailure('查询失败');
+    if(sequence===searchSequence)c.innerHTML='<div class="empty">'+esc(message)+'</div>';
+    return;
+  }
+  if(d.term)acceptSelectionTerm({...d.term,generation:d.generation});
+  if(d.error&&!(d.courses&&d.courses.length)){c.innerHTML='<div class="empty">'+esc(d.error)+'</div>';return}
+  renderResults(d);
+}catch(e){if(sequence===searchSequence)c.innerHTML='<div class="empty">'+esc(e.message||'网络错误')+'</div>'}}
 
 /* 本地翻页：数据已全部在 lastSearchData 里 → 零请求、瞬时切换（2026-09-14） */
 function goPage(n){
@@ -746,33 +752,7 @@ function goPage(n){
   const ps=searchPageSize||10;
   const pages=Math.max(1,Math.ceil(filteredCourses().length/ps));
   searchPage=Math.min(Math.max(1,n),pages);
-  renderResults(d);enrichCurrentPage();
-}
-
-/* 异步补齐当前页的教师/时间/地点/余量：列表先秒出，这里后台按**每门课自己的
-   板块码**补齐（通识课在板块 10，用默认 01 查不到 → 会显示「余量待查」）。
-   递增 token 丢弃过期响应（用户已翻页/重查时）。 */
-let enrichToken=0;
-async function enrichCurrentPage(){
-  const d=lastSearchData;if(!d)return;
-  // 数据是全量（page_size=0），只补**当前页**的教师/时间/余量 —— 全补 100 门会被教务限流
-  const _all=filteredCourses();const _ps=searchPageSize||10;
-  const cur=_all.slice((searchPage-1)*_ps,searchPage*_ps);
-  if(!cur.length)return;
-  const mine=++enrichToken,ids=[],map={};
-  cur.forEach(x=>{const id=x.course_id||x.id;if(!id)return;ids.push(id);if(x.kklxdm)map[id]=x.kklxdm});
-  if(!ids.length)return;
-  try{
-    const r=await fetch('/api/courses/enrich',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({course_ids:ids,kklxdm_map:map,...selectionPayload()})});
-    const j=await r.json();
-    if(mine!==enrichToken||j.generation!==d.generation)return;              // 已翻页/重查，丢弃
-    if(!j.ok||!j.detail)return;
-    let hit=0;
-    cur.forEach(x=>{const id=x.course_id||x.id,e=j.detail[id];if(!e||e.error)return;
-      ['teacher','time','location','weeks','capacity','selected','remaining','is_full'].forEach(k=>{if(e[k]!==undefined&&e[k]!==null&&e[k]!=='')x[k]=e[k]});
-      x.classes=e.classes||[];x.class_count=x.classes.length;x.detail_loaded=true;hit++});
-    if(hit)rerenderResults();
-  }catch(e){}
+  renderResults(d);
 }
 
 function renderPager(d){if(!(d.pages>1))return'';let h='<div style="display:flex;gap:8px;align-items:center;padding:8px 0 2px">';
@@ -838,32 +818,41 @@ c.innerHTML=head+courses.map((co,i)=>{const cid=co.course_id||co.id;
     // 班级详情内联面板：紧跟在**当前课程下方**展开（2026-09-14 由底部固定面板改为内联）
     +'<div class="cls-panel" id="cls-'+i+'" style="display:none;margin:0 0 8px;padding:8px 10px;border:1px solid #e5e5e5;border-radius:6px;background:#fafafa"></div>'
     +'</div>'}).join('')+renderPager(d);
-  // rerender（如异步补齐完成）后恢复此前展开的班级详情，避免被自动收起
-  if(expandedCid){const i=courses.findIndex(x=>(x.course_id||x.id)===expandedCid);if(i>=0)loadClasses(expandedCid,i)}
 }
 
 /* 班级详情：在**当前课程下方**内联展开（2026-09-14 由底部固定面板改为内联）。
    再次点击同一课程收起；同一时刻只展开一个。idx = 当前页课程序号，用作 DOM id
    （课程号可能含特殊字符，不能直接做 id）。 */
-let expandedCid=null;
+let classSequence=0;
 
 async function toggleClasses(cid,idx){
   const box=document.getElementById('cls-'+idx);if(!box)return;
-  if(box.style.display!=='none'&&box.innerHTML){box.style.display='none';box.innerHTML='';if(expandedCid===cid)expandedCid=null;return}
+  const request=++classSequence;
+  if(box.style.display!=='none'){box.style.display='none';box.innerHTML='';return}
   document.querySelectorAll('.cls-panel').forEach(p=>{if(p!==box){p.style.display='none';p.innerHTML=''}});
-  expandedCid=cid;
-  await loadClasses(cid,idx);
-}
-
-async function loadClasses(cid,idx){
-  const box=document.getElementById('cls-'+idx);if(!box)return;
+  const co=filteredCourses()[(searchPage-1)*(searchPageSize||10)+idx];
+  if(!co||(co.course_id||co.id)!==cid)return;
+  const kk=co.kklxdm||'';
+  const search=lastSearchData;
+  const current=()=>request===classSequence&&search===lastSearchData&&box.isConnected;
   box.style.display='block';box.innerHTML='<div class="empty">正在查询班级…</div>';
-  try{const r=await fetch('/api/course/'+encodeURIComponent(cid)+'?generation='+encodeURIComponent(selectionPayload().generation));const d=await r.json();if(d.generation!==selectionPayload().generation)return;const cls=d.classes||[];if(!cls.length){box.innerHTML='<div class="empty">该课程暂无班级数据</div>';return}
-  // 抢此班必须带课程所属板块码（通识课在板块 10，用默认 01 会被教务拒）。
-  // ⚠️ 此前这里引用未定义的 c.kklxdm，每次点击都抛 ReferenceError 并被 catch 吞成
-  // 「查询异常：c is not defined」→「班级详情」按钮形同虚设（2026-09-14 修复回归）。
-  const co=((lastSearchData||{}).courses||[]).find(x=>(x.course_id||x.id)===cid);
-  const kk=co?(co.kklxdm||''):'';
+  try{
+  const {generation}=selectionPayload();
+  const params=new URLSearchParams({generation});
+  if(kk)params.set('kklxdm',kk);
+  const r=await fetch('/api/course/'+encodeURIComponent(cid)+'?'+params);
+  const d=await r.json();
+  if(!current()||(d.generation!=null&&d.generation!==generation))return;
+  if(!r.ok||d.ok===false||d.error){
+    if(d.error==='verification'){
+      const message=d.message||'教务拒绝访问或要求验证';
+      throw Error(message.includes('官网')?message:message+'，请到教务官网核实');
+    }
+    throw Error(d.message||d.error||'查班失败');
+  }
+  const cls=d.classes;
+  if(d.generation!==generation||!Array.isArray(cls))throw Error('班级数据格式异常');
+  if(!cls.length){box.innerHTML='<div class="empty">该课程暂无班级数据</div>';return}
   box.innerHTML='<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px"><b>班级详情（'+cls.length+' 个）</b><span>'
     +'<button class="btn-pri" data-ordered disabled>按勾选顺序加入</button> <button data-any>不限班</button> '
     +'<button onclick="toggleClasses(\''+esc(cid)+'\','+idx+')" style="font-size:11px;padding:2px 8px">收起</button></span></div>'
@@ -889,7 +878,7 @@ async function loadClasses(cid,idx){
       boxes.forEach((el,j)=>el.nextElementSibling.textContent=el.checked?'优先 '+(order.indexOf(cls[j].jxb_id)+1):'备选');
     };
   });
-}catch(e){box.innerHTML='<div class="empty">查询异常：'+esc(e.message)+'</div>'}}
+}catch(e){if(current())box.innerHTML='<div class="empty">查询异常：'+esc(e.message)+'</div>'}}
 
 /* 缓存导出/导入（2026-09-14）：选课期结束前把列表导出留档，
    期后仍可导入浏览、预先勾选期望课程（仅用户明确启动后才监控）。 */
