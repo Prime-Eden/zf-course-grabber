@@ -50,6 +50,16 @@ class MonitorScheduleTests(unittest.TestCase):
         self.assertEqual(delays[0], 0)
         return delays[1]
 
+    def test_zero_detail_backs_off_without_writing_or_caching(self):
+        self.session._req.side_effect = ['"0"', '"0"', '[]']
+        self.assertGreaterEqual(self.run_one_cycle(), 2)
+        self.assertIn('0', self.manager.tasks['0'].last_result)
+        self.assertEqual(self.session._req.call_count, 1)
+        fetch = self.manager._fetch_class_list
+        self.assertIn('error', fetch('0', kklxdm='10', use_cache=True))
+        self.assertEqual(fetch('0', kklxdm='10', use_cache=True), {'classes': []})
+        self.assertEqual(self.session._req.call_count, 3)
+
     def test_queue_and_response_are_not_added_to_period(self):
         courses._xk_last[0] = self.clock
         self.assertAlmostEqual(self.run_one_cycle(duration=.04), .06)

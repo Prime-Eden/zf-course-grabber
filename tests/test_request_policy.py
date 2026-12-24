@@ -35,6 +35,32 @@ class RequestPolicyTests(unittest.TestCase):
         exc.response = SimpleNamespace(status_code=status, headers={'Retry-After': after})
         return exc
 
+    def test_login_signals(self):
+        script = '<SCRIPT>if (expired) alert("会话已过期，请重新登录");</SCRIPT>' * 4
+        page = '<input name="xkxnm" value="2030">' + script
+        course = {'kcmc': '用户登录与重新登录', 'note': '会话已过期'}
+        for path, body, expect_json, expected in (
+            (courses.XK_INDEX, page, False, ''),
+            (courses.XK_HEAD, page, False, ''),
+            (courses.XK_DISPLAY, json.dumps({'tmpList': [course]}, ensure_ascii=False), False, ''),
+            (courses.XK_CLASSES, json.dumps([course], ensure_ascii=False), True, ''),
+            (courses.XK_INDEX, '<td>用户登录与重新登录</td>', False, ''),
+            (courses.XK_DISPLAY, '<td>会话已过期，请重新登录</td>', False, ''),
+            (courses.XK_HEAD, '<form action="/xtgl/login_slogin.html"><input name="yhm"></form>', False, 'session'),
+            (courses.XK_INDEX, '<form><input name="yhm"><input type="password" name="mm"></form>', False, 'session'),
+            (courses.XK_CLASSES, '<title>用户登录</title>', True, 'session'),
+            (courses.XK_INDEX, script + '<p>会话已过期，请重新登录</p>', False, 'session'),
+            (courses.XK_CLASSES, json.dumps({'msg': '请重新登录'}), True, 'session'),
+            (courses.XK_HEAD, script + '请完成安全验证', False, 'verification'),
+            (courses.XK_HEAD, script + '访问过于频繁', False, 'throttle'),
+        ):
+            with self.subTest(path=path, expected=expected):
+                self.request.return_value = body
+                result, error, _ = self.manager._platform_response(path, 'GET', None, expect_json)
+                self.assertEqual(error, expected)
+                if not expected:
+                    self.assertEqual(result, json.loads(body) if expect_json else body)
+
     def test_server_cooldown_covers_other_courses_catalog_and_unsent_writes(self):
         self.request.side_effect = [self.limited(), '[]']
         self.assertEqual(self.manager._fetch_class_list('A')['error'], 'throttle')

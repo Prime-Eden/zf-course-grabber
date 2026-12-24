@@ -83,7 +83,7 @@ LIMITED_ENRICH_MAX = 12
 # search_courses docstring §2 实测表）。旧实现只查第一个窗口，板块里
 # 第 11 门之后的课全部漏掉（「数据结构」系列在板块 01 的第 2/3 窗）。
 BLOCK_WINDOW_SIZE = 10   # 每窗口跨 10 门课
-BLOCK_MAX_WINDOWS = 10    # 单板块最多抓 10 个窗口（≈100 门课），保险丝防失控
+BLOCK_MAX_WINDOWS = 100   # 单板块最多约 1000 门课，空窗口或无新增时提前结束
 # TTL 300s（2026-09-11 高峰期反馈「每次点击都在抓全板块」后由 60 加长）：
 # 列表仅用于浏览/板块反查，实时余量走班级详情与监控热路径，不受此缓存影响。
 # 前端有手动「刷新」按钮可强制绕过（refresh=True）。
@@ -94,6 +94,7 @@ SEARCH_PAGE_SIZE = 10     # 自研分页默认每页课程数（distinct 聚合�
 # 高峰期页内 10 门课连发 10 个班级请求必触发教务限流（连续 >5 次被拒），
 # 缓存 + 限流早停是「容量不可查」的解药。
 CLASS_CACHE_TTL = 30
+CLASS_DETAIL_ZERO = '班级详情返回 "0"，无法判断余量'
 
 # 说明：rwlx/xklc 默认值取自 VanceCoursePro 的成功抓包（HAR），是"请求"参数。
 # 学长 2026/1 缓存里观测到的 rwlx=1/xklc=2 是"响应"字段，不代表请求该这么发。
@@ -394,9 +395,27 @@ class CourseManager:
 
     @staticmethod
     def _looks_logged_out(text):
-        return isinstance(text, str) and any(
-            k in text for k in ('login_slogin', '用户登录', '会话已过期', '重新登录')
-        )
+        if not isinstance(text, str):
+            return False
+        text = text.strip()
+        # 上层已提取 msg/message，不在原始课程列表里搜索登录提示。
+        if text.startswith(('{', '[')):
+            return False
+        if '<' in text:
+            # 正常入口和补头也包含处理会话失效的脚本。
+            text = re.sub(r'<!--.*?-->|<(script|style)\b[^>]*>.*?</\1\s*>', '',
+                          text, flags=re.I | re.S)
+            if re.search(r'<form\b[^>]*\saction\s*=\s*["\']?[^\s"\'<>]*login_slogin\b'
+                         r'|<title\b[^>]*>[^<]*用户登录\s*</title>', text, re.I):
+                return True
+            for form in re.findall(r'<form\b[^>]*>(.*?)</form\s*>', text, re.I | re.S):
+                if (re.search(r'<input\b[^>]*\sname\s*=\s*["\']?yhm\b', form, re.I)
+                        and re.search(r'<input\b[^>]*\stype\s*=\s*["\']?password\b', form, re.I)):
+                    return True
+            text = re.sub(r'<(td|option|textarea)\b[^>]*>.*?</\1\s*>', ' ', text, flags=re.I | re.S)
+            text = re.sub(r'<[^>]+>', ' ', text).strip()
+        return text in ('用户登录', '重新登录') or bool(re.search(
+            r'(?:会话|登录状态|登录)(?:已)?(?:过期|失效|超时)|请\s*重新登录', text))
 
     @staticmethod
     def _looks_throttled(text):
@@ -543,8 +562,8 @@ class CourseManager:
         fields = {key: value for key, value in self.session.student_info.items() if key not in excluded}
         fields.update(index)
         fields.update(head)
-        opened = (index.get('iskxk') == '1' and NODATA_MESSAGE not in response
-                  and head.get('isinxksj', '1') == '1')
+        entry_available = index.get('iskxk') == '1' and NODATA_MESSAGE not in response
+        opened = entry_available and head.get('isinxksj') == '1'
         # 只认明确阶段，不用轮次序号推测。相互矛盾的入口禁止授权。
         phases = set()
         for evidence in (index, head):
@@ -555,6 +574,7 @@ class CourseManager:
             index.get(k) and head.get(k) and index[k] != head[k] for k in ('xklc', 'rwlx'))
         context = {'generation': generation, 'term': term, 'fields': fields, 'categories': categories,
                    'phase': next(iter(phases), None), 'phase_error': conflict or not head_ok,
+                   'browse_only': entry_available and head.get('isinxksj') == '0',
                    'started': started,
                    'open': opened, 'ready': bool(head_ok and fields.get('rwlx') and fields.get('xklc') and opened),
                    'source': 'entry' if term else 'confirmation_required'}
@@ -589,10 +609,24 @@ class CourseManager:
         self._categories = context['categories']
         self._initialized = True
         self.selection_open = bool(term and context['open'])
+        if term and context['browse_only']:
+            self.selection_state = 'not_open'
+            self.selection_message = ('课程列表可浏览，选课未开放，禁止提交'
+                                      + self._round_description(context['fields']))
+            return
         self.selection_state = ('confirmation_required' if not term else
                                 'open' if context['ready'] else 'not_ready')
         self.selection_message = ('请确认目标学年学期' if not term else
                                   '选课上下文已刷新' if context['ready'] else '轮次或开放证据不足，禁止提交')
+
+    @staticmethod
+    def _round_description(fields):
+        name = fields.get('xklcmc')
+        start, end = fields.get('xkkssj'), fields.get('xkjssj')
+        description = f'（{name}）' if name else ''
+        if start and end:
+            description += f'，时段 {start} ~ {end}'
+        return description
 
     def confirm_term(self, xnm, xqm, expected_generation=None):
         term = self._evidence_term({'xkxnm': xnm, 'xkxqm': xqm})
@@ -705,7 +739,7 @@ class CourseManager:
 
         Returns:
             (rows, err)：rows 为去重后的行（沿用 _parse_list 键名，含 kklxdm）；
-            err 为致命错误文本（网络/会话/非 JSON），'' 表示正常到底。
+            err 为错误或触顶未完整的提示，'' 表示空窗口或无新增正常结束。
             出错时 rows 可能只有已抓到的部分（调用方判断后决定是否用旧缓存兜底）。
         """
         context = context or self._read_context()
@@ -736,6 +770,8 @@ class CourseManager:
             rows.extend(new)
             if not new:
                 break                       # 全是重复行：教务在原地打转，到此为止
+        else:
+            err = '课程列表达到窗口上限，结果未完整，请稍后重试'
         if sample and rows and not err:
             self._record_browse_sample(context, kk, 'list', sample_payload)
         return rows, err
@@ -1308,7 +1344,7 @@ class CourseManager:
         classes = class_payload.get("classes", [])
         if not classes:
             err = class_payload.get('error', '') or ''
-            if err in ('session', 'throttle', 'network') or 'login' in err.lower():
+            if err in ('session', 'throttle', 'network', CLASS_DETAIL_ZERO) or 'login' in err.lower():
                 summary = {'session': '会话已过期，请重新登录',
                            'throttle': '请求过于频繁，已自动降速',
                            'network': '网络异常，正在重试'}.get(err, err)
@@ -1463,6 +1499,8 @@ class CourseManager:
             return {"classes": [], "error": err}
         if not self._context_current(context):
             return {"classes": [], "error": "上下文已变化，请重新查询"}
+        if payload == '0':
+            return {"classes": [], "error": CLASS_DETAIL_ZERO}
         result = {"classes": self._parse_classes(payload)["classes"]}
         if use_cache and run is None and (xnm, xqm) == context['term'] and result['classes']:
             self._record_browse_sample(context, ctx['kklxdm'], 'classes', (course_id, payload))
@@ -1900,11 +1938,7 @@ class CourseManager:
         if not self._context_current(self._selection_context, write=True):
             out['message'] = self.selection_message
             return out
-        info_xkx = f"第{info.get('xklc', '?')}轮"
-        out["message"] = (
-            f"选课已开放（{info.get('xklcmc') or info_xkx}）"
-            f"，时段 {info.get('xkkssj', '?')} ~ {info.get('xkjssj', '?')}"
-        )
+        out["message"] = "选课已开放" + self._round_description(info)
         if self._rwlx_xklc_fallback:
             out["message"] += "；警告：轮次码取自默认值，提交可能失败"
         return out
