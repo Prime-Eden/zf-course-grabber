@@ -28,7 +28,7 @@ _TIMING_LIMIT = 1024 * 1024
 _timing_lock = threading.Lock()
 
 
-def _message_signal(value):
+def _message_signal(value, *, classes=False, parsed=False):
     # 只看短提示或顶层错误消息，避免扫描课程名称、备注和列表内容。
     if isinstance(value, str):
         prefix = value[:8192].lstrip()
@@ -40,14 +40,22 @@ def _message_signal(value):
             return None
         value = prefix.rstrip()
         if value.startswith(('{', '[', '"')):
+            if parsed:
+                classes = False  # 已解码的字符串不代表顶层数组。
             try:
                 value = json.loads(value)
             except ValueError:
                 return None
         elif value.startswith('<'):
+            classes = False
             if re.search(r'<(?:table|tr|td|option|script)\b', value, re.I):
                 return None
             value = re.sub(r'<[^>]+>', ' ', value).strip()
+    if classes:
+        if value == '0' or (type(value) is int and value == 0):
+            return 'denied'
+        if isinstance(value, list):
+            return 'classes_nonempty' if value else 'classes_empty'
     if isinstance(value, dict):
         value = value.get('msg') or value.get('message')
     if not isinstance(value, str) or len(value) > 160:
@@ -169,7 +177,10 @@ class JW_Session:
                     elif code and 500 <= code < 600:
                         result = '5xx'
                     elif code == 200:
-                        result = _message_signal(resp.text if value is None else value) or result
+                        result = _message_signal(
+                            resp.text if value is None else value,
+                            classes=route == 'classes', parsed=expect_json,
+                        ) or result
                     retry = getattr(resp, 'headers', {}).get('Retry-After', '').strip()
                     seconds = int(retry) if re.fullmatch(r'[0-9]{1,10}', retry) else None
                     _record_timing(route, start_ms, round(elapsed, 3), result, seconds)

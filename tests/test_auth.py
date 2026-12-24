@@ -153,6 +153,32 @@ class TimingTests(unittest.TestCase):
         self.assertEqual(len(self.rows(self.log)), len(cases))
         self.assertNotIn('private', self.log.read_text('ascii'))
 
+    def test_class_shapes_only_for_class_requests(self):
+        self.folder.mkdir()
+        self.jw.sess.post = Mock()
+        cases = [
+            (XK_CLASSES, ' 0 ', 'denied'), (XK_CLASSES, '"0"', 'denied'),
+            (XK_CLASSES, '[ ]', 'classes_empty'),
+            (XK_CLASSES, '[{"name":"private"}]', 'classes_nonempty'),
+            (XK_CLASSES, 'false', 'ok'), (XK_CLASSES, '"[]"', 'ok'),
+            (XK_CLASSES, '"<p>0</p>"', 'ok'),
+            (XK_CLASSES, '{"msg":"系统繁忙"}', 'busy'),
+            (XK_DISPLAY, '0', 'ok'), (XK_DISPLAY, '[]', 'ok'),
+        ]
+        for parsed in (False, True):
+            for route, body, expected in cases:
+                response = requests.Response()
+                response.status_code = 200
+                response.encoding = 'utf-8'
+                response._content = body.encode()
+                self.jw.sess.post.return_value = response
+                value = self.jw._req(route, 'POST', expect_json=parsed)
+                self.assertEqual(value, json.loads(body) if parsed else body)
+                self.assertEqual(self.rows(self.log)[-1]['result'], expected)
+        self.assertEqual(self.jw.sess.post.call_count, 2 * len(cases))
+        self.assertEqual(len(self.rows(self.log)), 2 * len(cases))
+        self.assertNotIn('private', self.log.read_text('ascii'))
+
     def test_rotation_keeps_one_backup(self):
         self.folder.mkdir()
         with patch.object(auth, '_TIMING_LIMIT', 140):
