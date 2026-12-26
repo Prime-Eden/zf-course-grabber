@@ -372,6 +372,18 @@ class CourseManagerTaskTests(unittest.TestCase):
         self.assertEqual(grouped[1]['course_id'], '101247')
         self.assertEqual(grouped[1]['class_count'], 1)
 
+    def test_public_codes_are_searchable_without_replacing_course_identity(self):
+        rows = RawCourseManager._parse_list({'tmpList': [
+            {'kch_id': 'course-a', 'kch': 'F08072', 'jxb_id': 'J1'},
+            {'kch_id': 'course-a', 'jxbmc': '(2026-2027-2)-A08081-X-1', 'jxb_id': 'J2'},
+            {'kch_id': 'course-b', 'kch': 'A08081', 'jxb_id': 'J3'},
+        ]})['courses']
+        search = RawCourseManager._filter_courses_by_keyword
+        self.assertEqual(search(rows, ' f08072 '), rows[:1])
+        grouped = RawCourseManager._group_by_course(rows)
+        self.assertEqual(grouped[0]['course_code'], 'F08072,A08081')
+        self.assertEqual([r['id'] for r in search(grouped, 'a08081')], ['course-a', 'course-b'])
+
     def test_enrich_courses_picks_class_with_most_remaining(self):
         """补齐时取「余量最多的班」作为课程汇总，并透出全部班级。"""
         sess = FakeSession({'njdm_id': '1', 'zyh_id': '2', 'kklxdm': '01'})
@@ -1030,6 +1042,31 @@ class ClassCacheEnrichTests(unittest.TestCase):
         self.assertEqual(r2.get('error'), 'session')
         self.assertNotIn('stale', r2)
         self.assertEqual(len(self._class_calls(sess)), 1, '会话失效立即返回，不重试')
+
+
+class LocalCatalogTests(unittest.TestCase):
+    def test_offline_catalog_only_serves_public_course_fields(self):
+        from pathlib import Path
+        from unittest.mock import patch
+        import app
+        client = app.app.test_client()
+        url = '/api/local-catalog'
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp, 'preselect_catalog.json')
+            with patch.object(app, 'LOCAL_CATALOG', path):
+                self.assertEqual(client.get(url).status_code, 404)
+                row = dict(course_id='cid', name='Demo', block='10', class_count=2,
+                           selected=23, teacher='hidden', extra={'detail': 'private'})
+                path.write_text(json.dumps(dict(total=2, rows=[row])), encoding='utf-8')
+                self.assertEqual(client.get(url).status_code, 422)
+                path.write_text(json.dumps(dict(total=1, rows=[row])), encoding='utf-8')
+                response = client.get(url)
+                self.assertEqual(response.status_code, 200)
+                self.assertEqual(response.json['rows'][0], dict(course_id='cid', name='Demo',
+                                 block='10', class_count=2, block_name='', course_codes='', group=''))
+                self.assertTrue(response.cache_control.no_store)
+                self.assertNotIn('Set-Cookie', response.headers)
+                self.assertEqual(client.get(url, environ_base={'REMOTE_ADDR': '192.0.2.1'}).status_code, 403)
 
 
 class RiskGateTests(unittest.TestCase):

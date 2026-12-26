@@ -3,8 +3,10 @@ from auth import JW_Session, ScheduleError, QueryError
 from courses import CourseManager, MONITOR_MIN_INTERVAL
 import os, secrets, threading
 import hashlib
+import json
 import re
 from datetime import datetime
+from pathlib import Path
 
 def parse_ics(path):
     with open(path, encoding='utf-8') as f:
@@ -44,6 +46,7 @@ def parse_ics(path):
     return out
 
 app = Flask(__name__)
+LOCAL_CATALOG = Path(app.root_path).parent / 'local' / 'exports' / 'preselect_catalog.json'
 
 
 def _load_secret():
@@ -114,6 +117,34 @@ def _selection_context(cm, data):
 @app.route('/')
 def index():
     return render_template('index.html')
+
+
+@app.get('/api/local-catalog')
+def local_catalog():
+    """仅提供本机预选目录，不读取登录凭据、任务或实时余量。"""
+    if request.remote_addr not in ('127.0.0.1', '::1'):
+        return jsonify(error='仅允许本机访问'), 403
+    try:
+        data = json.loads(LOCAL_CATALOG.read_text(encoding='utf-8-sig'))
+    except FileNotFoundError:
+        return jsonify(error='没有本地预选目录，请选择目录文件'), 404
+    except (OSError, ValueError):
+        return jsonify(error='本地预选目录读取失败'), 422
+    rows = data.get('rows') if isinstance(data, dict) else None
+    if not isinstance(rows, list) or not rows or data.get('total') != len(rows):
+        return jsonify(error='本地预选目录不完整'), 422
+    fields = ('course_id', 'name', 'block', 'block_name', 'course_codes', 'group')
+    public = []
+    for row in rows:
+        if (not isinstance(row, dict) or not row.get('course_id') or not row.get('name')
+                or not all(isinstance(row.get(k, ''), str) for k in fields)
+                or type(row.get('class_count')) is not int or row['class_count'] < 0):
+            return jsonify(error='本地预选目录格式错误'), 422
+        public.append({k: row.get(k, '') for k in (*fields, 'class_count')})
+    response = jsonify(total=len(public), rows=public)
+    response.cache_control.no_store = True
+    return response
+
 
 @app.route('/api/login', methods=['POST'])
 def api_login():

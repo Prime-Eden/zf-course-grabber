@@ -102,7 +102,7 @@ def filter_courses_by_keyword(rows, keyword):
     2026-09-11 实测：XK_DISPLAY 接口对 kcm/kch/kcmc/keyword/searchKey
     一律不响应（传与不传结果完全一致），所以只能拉全量后本地区筛。
 
-    匹配范围：课程号 / 课程名 / 教学班名 / 教师（若已 enrich）。
+    匹配范围：课程代码 / 课程号 / 课程名 / 教学班名 / 教师（若已 enrich）。
     大小写不敏感，并去掉首尾空白，兼容用户输入全角空格。
 
     ⚠️ 用「子串包含」而非精确匹配 —— 用户习惯输入「线性」找「线性代数」。
@@ -115,11 +115,20 @@ def filter_courses_by_keyword(rows, keyword):
     out = []
     for r in rows:
         hay = ' '.join(str(r.get(f) or '') for f in (
-            'course_id', 'id', 'name', 'class_name', 'class_id', 'teacher',
+            'course_code', 'course_id', 'id', 'name', 'class_name', 'class_id', 'teacher',
         )).replace('\u3000', ' ').lower()
         if kw_norm in hay:
             out.append(r)
     return out
+
+
+def course_code(row):
+    """旧课程缓存可能只在教学班名中保留了公开课号。"""
+    code = str(row.get('course_code') or '').strip()
+    if code:
+        return code
+    match = re.match(r'^\(\d{4}-\d{4}-\d+\)-([A-Za-z0-9]+)-', str(row.get('class_name') or ''))
+    return match[1] if match else ''
 
 
 def group_by_course(rows):
@@ -134,6 +143,7 @@ def group_by_course(rows):
             buckets[cid] = {
                 "course_id": cid,
                 "id": cid,
+                "course_code": {},
                 "name": r.get("name") or "",
                 "credit": r.get("credit") or "",
                 "kklxdm": r.get("kklxdm") or "",
@@ -152,6 +162,9 @@ def group_by_course(rows):
                 "detail_loaded": False,
             }
         b = buckets[cid]
+        code = course_code(r)
+        if code:
+            b["course_code"][code] = None
         b["classes"].append({
             "jxb_id": r.get("class_id") or "",
             "class_name": r.get("class_name") or "",
@@ -160,6 +173,8 @@ def group_by_course(rows):
         b["class_count"] = len(b["classes"])
         if not b["credit"] and r.get("credit"):
             b["credit"] = r["credit"]
+    for course in buckets.values():
+        course['course_code'] = ','.join(course['course_code'])
     return list(buckets.values())
 
 
@@ -194,6 +209,7 @@ def parse_list(payload):
             courses.append({
                 "course_id": course_id,
                 "id": course_id,  # 兼容旧前端
+                "course_code": str(item.get('kch') or '').strip(),
                 "name": item.get('kcmc') or "",
                 "credit": item.get('xf') or item.get('jxbxf') or "",
                 "class_id": item.get('jxb_id') or "",
