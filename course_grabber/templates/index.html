@@ -944,15 +944,16 @@ async function restorePlan(){
   }catch(e){alert(e.message)}
 }
 
-let displayedPlan=null,syncFailed=false;
+let displayedPlan=null,syncFailed=false,lastSync=null;
 async function refreshTasks(save=false){
   try{
     const d=await (await fetch('/api/tasks')).json();
     if(!d.ok)throw Error('请重新登录');
     tasks=d.tasks;monitoring=d.monitoring;syncFailed=false;
-    document.getElementById('syncTime').textContent='任务同步 '+new Date().toLocaleTimeString('zh-CN',{hour12:false});
-    renderTasks();updateMonUI();
+    lastSync=new Date();
+    document.getElementById('syncTime').textContent='任务同步 '+lastSync.toLocaleTimeString('zh-CN',{hour12:false});
     displayedPlan={owner:d.owner,xnm:d.term.xnm,xqm:d.term.xqm,task_ids:tasks.map(t=>t.task_id)};
+    renderTasks();updateMonUI();
     if(save){
       const {xnm,xqm}=d.term;
       const items=tasks.filter(t=>t.xnm===xnm&&t.xqm===xqm).map(t=>{
@@ -1003,11 +1004,11 @@ function renderTasks(){
     const logs=(t.log||[]).slice(-60).map(esc).join('\n');
     return '<article class="task-item"><div><b>'+esc(t.course_name||t.course_id)+'</b>'+
       '<span class="task-state '+esc(t.status)+'">'+esc(labels[t.status]||t.status)+'</span>'+
-      '<small data-field="choices">'+esc(t.choices.length?t.choices.join(' → '):t.target_jxb_id||'不限班')+'</small>'+
+      '<div class="task-fields"><small data-field="choices">'+esc(t.choices.length?t.choices.join(' → '):t.target_jxb_id||'不限班')+'</small>'+
       '<small data-field="attempts">尝试 '+esc(t.attempts)+' 次</small>'+
       '<small data-field="checked">检查 '+time+'</small>'+
       '<small data-field="interval">间隔 '+esc(t.interval)+' s</small>'+
-      '<small data-field="term">'+termLabel(t)+'</small>'+
+      '<small data-field="term">'+termLabel(t)+'</small></div>'+
       '<button class="push" data-remove="'+esc(t.course_id)+'">移出计划</button></div>'+
       (logs?'<details data-tid="'+tid+'" ontoggle="trackLog(this)"><summary>'+esc(t.last_msg||'任务日志')+'</summary><pre>'+logs+'</pre></details>':esc(t.last_msg||''))+'</article>';
   }).join('');

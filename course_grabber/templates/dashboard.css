@@ -2,7 +2,7 @@
   color-scheme:light;
   --violet:#7153ad;
   --bg:#edf0f2;--surface:#fff;--raised:#f5f7f8;--border:#dce1e5;--border-strong:#c4cdd3;
-  --text:#192226;--text-2:#52606b;--text-3:#617180;--brand:#357105;--brand-hover:#295b02;--on-brand:#fff;
+  --text:#192226;--text-2:#52606b;--text-3:#617180;--brand:#1259ab;--brand-hover:#104983;--on-brand:#fff;
   --ok:#08785c;--warn:#975400;--err:#bb3437;--info:#336997;
   --brand-soft:color-mix(in srgb,var(--brand) 11%,var(--surface));
   --ok-soft:color-mix(in srgb,var(--ok) 10%,var(--surface));
@@ -14,7 +14,7 @@
   color-scheme:dark;
   --violet:#c1a7ff;
   --bg:#101316;--surface:#191d21;--raised:#21262c;--border:#30373e;--border-strong:#444d56;
-  --text:#edf1f5;--text-2:#b0bac5;--text-3:#96a3af;--brand:#b1ec66;--brand-hover:#c4f886;--on-brand:#142306;
+  --text:#edf1f5;--text-2:#b0bac5;--text-3:#96a3af;--brand:#89bdff;--brand-hover:#acd3ff;--on-brand:#0b2441;
   --ok:#64dfb0;--warn:#ffc071;--err:#ff8484;--info:#9cc6f6;
 }
 body{font-size:14px;font-variant-numeric:tabular-nums}
@@ -63,14 +63,22 @@ dialog::backdrop{background:#080b1088}
 .hide-term [data-field=term],.hide-choices [data-field=choices],.hide-checked [data-field=checked],
 .hide-round [data-field=round],.jump,.xk-collapsed #xkSchedBody,.xk-course-detail:empty{display:none}
 .hide-activity #xkSchedulePanel{grid-row-end:4}
-.dual.xk-collapsed{grid-template-rows:auto auto 1fr}
-.xk-collapsed #xkSchedulePanel{grid-area:1/2;align-self:start}
-.xk-collapsed #activity{grid-area:2/2/4/3}
+@media(min-width:801px){
+  .dual.xk-collapsed{grid-template-columns:minmax(0,1fr) minmax(300px,28%);grid-template-rows:auto auto 1fr}
+  .xk-collapsed #xkSchedulePanel{grid-area:1/2;align-self:start}
+  .xk-collapsed #taskPanel{grid-area:1/1/3/2}
+  .xk-collapsed #activity{grid-area:2/2}
+  .xk-collapsed #catalogPanel{grid-area:3/1/4/3}
+}
 #taskList{max-height:30dvh;overflow:auto}
-.task-item{padding:9px 14px;font-size:12px;overflow-wrap:anywhere;color:var(--text-2)}
+.task-item{padding:8px 16px;font-size:12px;overflow-wrap:anywhere;color:var(--text-2)}
 .task-item+.task-item{border-top:1px solid var(--border)}
-.task-item>div{display:flex;align-items:center;gap:6px 14px;flex-wrap:wrap}
-.task-item b{font-size:14px;color:var(--text);width:24%}
+.task-item>div{display:grid;grid-template-columns:minmax(0,1fr) 60px minmax(0,1.65fr) auto;align-items:center;gap:8px}
+.task-fields{display:flex;flex-wrap:wrap;gap:4px 12px;min-width:0}
+.task-fields small:first-child{min-width:72px}
+.task-item b{font-size:14px;color:var(--text)}
+.task-item button{background:none;border-color:transparent;color:var(--text-2)}
+.task-item button:hover{color:var(--err);border-color:var(--err)}
 .task-state{font-weight:600}
 .task-state.running{color:var(--brand)}
 .task-state.success{color:var(--ok)}
@@ -101,6 +109,11 @@ dialog::backdrop{background:#080b1088}
 #planner .tools span{overflow-wrap:anywhere}
 #planner .tools .btn-pri{color:var(--on-brand)}
 #planner #catalogRows label:hover{background:var(--brand-soft)}
+@media(max-width:1100px){
+  .task-item>div{grid-template-columns:minmax(0,1fr) auto auto;gap:4px 8px}
+  .task-fields{grid-column:1/-1;grid-row:2}
+  .task-item button{grid-area:1/3}
+}
 @media(max-width:1000px){
   .topnav{gap:12px}
   .tab{padding:0 10px}
@@ -132,7 +145,7 @@ dialog::backdrop{background:#080b1088}
   .health-strip .hs-refresh{min-height:32px}
   .health-strip b{flex-basis:100%}
   .exam-toolbar,.schedule-toolbar{flex-wrap:wrap}
-  .task-item b{width:auto}
+  .task-item button,.jump a,.ctab{min-height:40px}
   #xkSchedBody{padding:6px}
 }
 @media(max-width:480px){
