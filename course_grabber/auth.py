@@ -147,6 +147,29 @@ class _LoginForm(HTMLParser):
         return next((f for f in self.forms if 'csrftoken' in f), {})
 
 
+class _SelectionEntry(HTMLParser):
+    """恢复时只认选课专属控件，登录表单优先于页面残留的选课字段。"""
+
+    def __init__(self):
+        super().__init__()
+        self.selection = False
+        self.login = False
+
+    def handle_starttag(self, tag, attrs):
+        if tag not in ('form', 'input'):
+            return
+        attr = dict(attrs)
+        if tag == 'form':
+            self.login |= 'login_slogin' in (attr.get('action') or '').lower()
+            return
+        keys = {attr.get('name'), attr.get('id')}
+        value = (attr.get('value') or '').strip()
+        if (attr.get('type') or '').lower() == 'password' or 'mm' in keys:
+            self.login = True
+        if ('iskxk' in keys and value in ('0', '1')) or ('firstXkkzId' in keys and value):
+            self.selection = True
+
+
 class JW_Session:
     def __init__(self, base_url=BASE_URL, session_file=None):
         self.base_url = BASE_URL if base_url == BASE_URL.replace('https:', 'http:') else base_url
@@ -502,15 +525,15 @@ class JW_Session:
         try:
             r = self.sess.get(
                 f"{self.base_url}{_SELECTION_PATH}?gnmkdm=N253512&layout=default",
-                timeout=10)
+                timeout=10, allow_redirects=False)
+            entry = _SelectionEntry()
+            if r.status_code == 200 and r.url.startswith(BASE_URL + '/') and urlsplit(r.url).path == _SELECTION_PATH:
+                entry.feed(r.text or '')
+                entry.close()
         except Exception as e:
             self._login_error = f'教务会话验证失败（{type(e).__name__}），请检查校园网连接'
             return False
-        body = r.text or ''
-        if (r.status_code != 200 or not r.url.startswith(BASE_URL + '/')
-                or urlsplit(r.url).path != _SELECTION_PATH
-                or _message_signal(body) == 'session'
-                or not re.search(r"""(?:name|id)\s*=\s*["'](?:iskxk|firstXkkzId|xkxnm|xkxqm)["']""", body, re.I)):
+        if not entry.selection or entry.login or _message_signal(r.text) == 'session':
             self._login_error = '本地会话已失效或未进入选课页，请重新登录'
             return False
         self.logged_in = True

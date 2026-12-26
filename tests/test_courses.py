@@ -1454,7 +1454,7 @@ class RestoreSessionTests(unittest.TestCase):
             def set(self, *a, **kw):
                 pass
 
-        def fake_get(url, timeout=None):
+        def fake_get(url, timeout=None, allow_redirects=True):
             if network_error:
                 raise network_error
             return types.SimpleNamespace(url=landing_url, text=page_text, status_code=200)
@@ -1463,6 +1463,34 @@ class RestoreSessionTests(unittest.TestCase):
         return jw
 
     XKK_PAGE = '<input name="iskxk" value="1">queryCourse(...)'
+
+    def test_restore_requires_selection_controls_and_no_login_form(self):
+        from unittest.mock import Mock
+        url = 'https://ijw.hzcu.edu.cn/xsxk/zzxkyzb_cxZzxkYzbIndex.html'
+        for label, body, valid in (
+            ('script', '<script>var s=\'<input name="iskxk" value="1">\'</script>', False),
+            ('term', '<input name="xkxnm" value="2030"><input name="xkxqm" value="3">', False),
+            ('login', self.XKK_PAGE + ' ' * 9000 + '<form action="/xtgl/login_slogin.html"></form>', False),
+            ('password', self.XKK_PAGE + '<form><input type=password name=mm></form>', False),
+            ('closed', '<script>alert("请重新登录")</script><input id=iskxk value=0>', True),
+            ('block', '<input id="firstXkkzId" value="sample">', True),
+        ):
+            with self.subTest(label=label):
+                jw = self._jw([dict(name='sample', value='x', domain='ijw.hzcu.edu.cn')], body, url)
+                jw.start_heartbeat = Mock()
+                jw.sess.get = Mock(wraps=jw.sess.get)
+                self.assertEqual(jw.restore_from_session_file(), valid)
+                self.assertEqual(jw.logged_in, valid)
+                self.assertEqual(jw.start_heartbeat.call_count, int(valid))
+                jw.sess.get.assert_called_once()
+
+    def test_restore_does_not_follow_redirect(self):
+        from unittest.mock import Mock
+        url = 'https://ijw.hzcu.edu.cn/xsxk/zzxkyzb_cxZzxkYzbIndex.html'
+        jw = self._jw([dict(name='sample', value='x', domain='ijw.hzcu.edu.cn')], self.XKK_PAGE, url)
+        jw.sess.get = Mock(return_value=types.SimpleNamespace(status_code=302, url=url, text=self.XKK_PAGE))
+        self.assertFalse(jw.restore_from_session_file())
+        self.assertIs(jw.sess.get.call_args.kwargs.get('allow_redirects'), False)
 
     def test_restore_success(self):
         jw = self._jw(
