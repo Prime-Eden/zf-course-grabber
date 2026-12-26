@@ -178,6 +178,24 @@ def group_by_course(rows):
     return list(buckets.values())
 
 
+def planning_catalog(rows, term, categories):
+    """按板块聚合列表。离线目录只保留课程和教学班标识，不导出人数或个人状态。"""
+    blocks = {cat['kklxdm']: [] for cat in categories}
+    names = {cat['kklxdm']: cat['name'] for cat in categories}
+    for row in rows:
+        blocks[row['kklxdm']].append(row)
+    courses = []
+    for block, values in blocks.items():
+        for course in group_by_course(values):
+            classes = [dict(jxb_id=str(c['jxb_id']), class_name=c['class_name'])
+                       for c in course['classes']]
+            courses.append(dict(course_id=str(course['course_id']), name=course['name'],
+                                course_codes=course['course_code'], group=course['group'],
+                                block=block, block_name=names[block],
+                                class_count=len(classes), classes=classes))
+    return dict(version=2, term='-'.join(term), total=len(courses), rows=courses)
+
+
 def parse_list(payload):
     """课程列表（tmpList）解析。
 

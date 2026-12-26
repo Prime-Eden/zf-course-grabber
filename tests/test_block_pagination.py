@@ -1,4 +1,6 @@
 import os
+import json
+from pathlib import Path
 import sys
 import tempfile
 import unittest
@@ -42,6 +44,35 @@ class ExtendedBlockPaginationTests(unittest.TestCase):
         with patch.object(self.manager, '_init_selection', return_value=(True, [])):
             return self.manager.search_courses(keyword, category_kklxdm='10',
                                                enrich=False, refresh=refresh, page_size=0)
+
+    def test_offline_catalog_round_trip_and_interrupted_refresh(self):
+        import app
+        client = app.app.test_client()
+        self.manager.session.logged_in = True
+        self.windows[1][0].update(jxbmc='测试班', kch='D01234', yxzrs=18, private='exclude')
+        path = Path(course_cache.CACHE_FILE).parent / 'exports' / 'preselect_catalog.json'
+        url = '/api/local-catalog'
+        with patch.object(app, 'LOCAL_CATALOG', path), patch.object(self.manager, '_init_selection'), \
+                patch.object(app, '_cm', return_value=(self.manager.session, self.manager)):
+            result = client.post(url, json={})
+            self.assertEqual(result.status_code, 200, result.json.get('error'))
+            self.assertEqual(len(self.starts), 27)
+            self.assertEqual(result.json['term'], '2026-12')
+            rows = result.json['rows']
+            self.assertEqual((len(rows), sum(x['class_count'] for x in rows)), (260, 569))
+            self.assertEqual(rows[0]['classes'][0], dict(jxb_id='J0-0', class_name='测试班'))
+            self.assertEqual(rows[0]['course_codes'], 'D01234')
+            self.assertNotIn('selected', result.get_data(as_text=True))
+            self.assertNotIn('exclude', result.get_data(as_text=True))
+            saved = path.with_name('courses-2026-12.json')
+            self.assertEqual(json.loads(saved.read_text(encoding='utf8')), result.json)
+            with patch.object(self.manager, '_xk_req', return_value=(False, None, 'throttle')):
+                self.assertEqual(client.post(url, json={}).status_code, 422)
+            self.assertEqual(client.get(url).json['rows'], rows)
+            self.assertEqual(client.get(url+'?term=../').status_code, 404)
+            with patch.object(app, '_cm', return_value=(None, None)):
+                self.assertEqual(client.post(url, json={}).status_code, 401)
+                self.assertEqual(client.get(url+'?term=2026-12').json['rows'], rows)
 
     def detail_flags(self, cid='C0', block='10'):
         with patch.object(self.manager, '_xk_req', return_value=(True, [], '')) as request:

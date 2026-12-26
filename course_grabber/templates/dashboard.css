@@ -101,6 +101,10 @@ dialog::backdrop{background:#080b1088}
 #planner .tools span{overflow-wrap:anywhere}
 #planner .tools .btn-pri{color:var(--on-brand)}
 #planner #catalogRows label:hover{background:var(--brand-soft)}
+#planner #catalogRows details{margin:0 0 8px 36px}
+#planner #catalogRows summary{cursor:pointer;color:var(--brand);font-size:13px}
+#planner #catalogRows details label{padding:6px;font-size:13px}
+#catalogPanel>.panel-h{flex-wrap:wrap}
 @media(max-width:1000px){
   .topnav{gap:12px}
   .tab{padding:0 10px}

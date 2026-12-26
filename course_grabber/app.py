@@ -121,29 +121,85 @@ def index():
     return render_template('index.html')
 
 
-@app.get('/api/local-catalog')
-def local_catalog():
-    """仅提供本机预选目录，不读取登录凭据、任务或实时余量。"""
-    if request.remote_addr not in ('127.0.0.1', '::1'):
-        return jsonify(error='仅允许本机访问'), 403
-    try:
-        data = json.loads(LOCAL_CATALOG.read_text(encoding='utf-8-sig'))
-    except FileNotFoundError:
-        return jsonify(error='没有本地预选目录，请选择目录文件'), 404
-    except (OSError, ValueError):
-        return jsonify(error='本地预选目录读取失败'), 422
+def _public_catalog(data):
+    """旧文件只有班数。新文件允许班号、班名，禁止把内部缓存字段带进分享文件。"""
     rows = data.get('rows') if isinstance(data, dict) else None
     if not isinstance(rows, list) or not rows or data.get('total') != len(rows):
-        return jsonify(error='本地预选目录不完整'), 422
+        raise ValueError('本地预选目录不完整')
+    result = dict(total=len(rows), rows=[])
+    if 'term' in data:
+        if not re.fullmatch(r'\d{4}-(3|12)', str(data['term'])):
+            raise ValueError('目录学期无效')
+        result.update(version=2, term=data['term'])
     fields = ('course_id', 'name', 'block', 'block_name', 'course_codes', 'group')
-    public = []
+    seen = set()
     for row in rows:
-        if (not isinstance(row, dict) or not row.get('course_id') or not row.get('name')
-                or not all(isinstance(row.get(k, ''), str) for k in fields)
-                or type(row.get('class_count')) is not int or row['class_count'] < 0):
-            return jsonify(error='本地预选目录格式错误'), 422
-        public.append({k: row.get(k, '') for k in (*fields, 'class_count')})
-    response = jsonify(total=len(public), rows=public)
+        if (not isinstance(row, dict) or not all(isinstance(row.get(k, ''), str) for k in fields)
+                or not all(row.get(k, '').strip() for k in ('course_id', 'name', 'block'))
+                or type(row.get('class_count')) is not int or row['class_count'] < 0
+                or (row['block'], row['course_id']) in seen):
+            raise ValueError('本地预选目录格式错误')
+        seen.add((row['block'], row['course_id']))
+        item = {k: row.get(k, '') for k in (*fields, 'class_count')}
+        if 'classes' in row:
+            classes = row['classes']
+            if (not isinstance(classes, list) or len(classes) != item['class_count']
+                    or any(not isinstance(c, dict) or not isinstance(c.get('jxb_id'), str)
+                           or not c['jxb_id'].strip() or not isinstance(c.get('class_name'), str)
+                           for c in classes)
+                    or len({c['jxb_id'] for c in classes}) != len(classes)):
+                raise ValueError('目录教学班信息不完整')
+            item['classes'] = [dict(jxb_id=c['jxb_id'], class_name=c['class_name']) for c in classes]
+        result['rows'].append(item)
+    return result
+
+
+@app.route('/api/local-catalog', methods=['GET', 'POST'])
+def local_catalog():
+    if request.remote_addr not in ('127.0.0.1', '::1'):
+        return jsonify(error='仅允许本机访问'), 403
+    folder = LOCAL_CATALOG.parent
+    try:
+        if request.method == 'POST':
+            jw, cm = _cm()
+            if not jw or not cm or not jw.logged_in:
+                return jsonify(error='请先登录'), 401
+            if not request.is_json:
+                return jsonify(error='请从课程库保存目录'), 400
+            data = _public_catalog(cm.snapshot_catalog())
+            if _cm()[1] is not cm:
+                return jsonify(error='账号已切换，请重新同步'), 409
+            folder.mkdir(parents=True, exist_ok=True)
+            path = folder / ('courses-' + data['term'] + '.json')
+            tmp = path.with_suffix('.' + secrets.token_hex(6) + '.tmp')
+            try:
+                tmp.write_text(json.dumps(data, ensure_ascii=False, separators=(',', ':')), encoding='utf-8')
+                tmp.replace(path)
+            finally:
+                tmp.unlink(missing_ok=True)
+        else:
+            # 无需登录。只枚举应用保存的学期文件，不接受用户传入的路径。
+            saved = {p.stem[8:]: p for p in folder.glob('courses-*.json')
+                     if re.fullmatch(r'courses-\d{4}-(3|12)', p.stem)}
+            if LOCAL_CATALOG.is_file():
+                saved['legacy'] = LOCAL_CATALOG
+            if not saved:
+                raise FileNotFoundError
+            terms = sorted(saved, key=lambda k: saved[k].stat().st_mtime_ns, reverse=True)
+            key = request.args.get('term', terms[0])
+            if key not in saved:
+                raise FileNotFoundError
+            data = _public_catalog(json.loads(saved[key].read_text(encoding='utf-8-sig')))
+            if key != 'legacy' and data.get('term') != key:
+                raise ValueError('目录学期与文件名不符')
+            data.update(available=terms, current=key)
+    except FileNotFoundError:
+        return jsonify(error='没有本地预选目录，请选择目录文件'), 404
+    except (OSError, json.JSONDecodeError):
+        return jsonify(error='本地目录读写失败，请检查文件'), 422
+    except ValueError as exc:
+        return jsonify(error=str(exc)), 422
+    response = jsonify(data)
     response.cache_control.no_store = True
     return response
 

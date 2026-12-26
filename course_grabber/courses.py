@@ -964,6 +964,20 @@ class CourseManager:
                 return disk_rows, error
             return rows, error
 
+    def snapshot_catalog(self):
+        """只从本次完整的全板块查询生成离线目录。空板块允许，失败回落的旧行不混入。"""
+        if self.status == 'running':
+            raise ValueError('请先停止监控，再同步完整目录')
+        if not self._selection_context or self._selection_context['source'] != 'manual':
+            self._init_selection(force=True)
+        context = self._read_context()
+        if not self._context_current(context) or not context['categories']:
+            raise ValueError('当前没有可同步的课程板块，已有本地目录仍可使用')
+        rows, error = self._get_block_rows('', force=True, context=context)
+        if error or not rows or not self._context_current(context):
+            raise ValueError('课程列表未完整更新，保留上次目录。' + (error or '请核对当前学期和开放状态'))
+        return catalog.planning_catalog(rows, context['term'], context['categories'])
+
     def clear_block_cache(self):
         """清空课程块缓存（换轮次/学期或需要强制新鲜时用）。"""
         with self._block_cache_lock:
