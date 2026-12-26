@@ -83,6 +83,45 @@ class CourseCacheTests(unittest.TestCase):
         self.assertFalse(rows[0]['detail_loaded'])
         self.assertEqual(cache.raw_dump()['2026|3|01']['rows'][0]['remaining'], 4)
 
+    def test_old_local_queries_remain_exportable_but_are_not_read(self):
+        entries = {
+            '2026|3|01': {'rows': [self.row], 'ts': 100, 'source': 'selection'},
+            '2026|3|10': {'rows': [dict(self.row, class_id='J2')], 'ts': 100},
+        }
+        with open(cache.CACHE_FILE, 'w', encoding='utf-8') as file:
+            json.dump(entries, file)
+        self.assertEqual(cache.get_block('2026', '3', '01'), (None, None))
+        self.assertEqual(cache.get_block('2026', '3', '10'), (None, None))
+        self.assertEqual(cache.get_any_block('2026', '3'), (None, []))
+        exported = cache.raw_dump('2026', '3')
+        self.assertEqual(len(exported), 2)
+        self.assertEqual(exported['2026|3|01']['rows'], [self.row])
+        self.assertTrue(all(not entry['readable'] for entry in cache.status('2026', '3')))
+        self.assertEqual(cache.merge_dump(exported), 2)
+        cache._cache = None
+        self.assertEqual(len(cache.get_any_block('2026', '3')[0]), 2)
+        self.assertNotIn('query_version', cache.raw_dump()['2026|3|01'])
+
+    def test_current_query_replaces_old_local_data_and_survives_restart(self):
+        cache._cache = {
+            '2026|3|01': {'rows': [dict(self.row, name='旧名')], 'ts': 100,
+                          'source': 'selection', 'query_version': 1},
+            '2026|3|10': {'rows': [dict(self.row, class_id='J2')], 'ts': 100,
+                          'source': 'legacy'},
+        }
+        self.assertTrue(cache.save_block('2026', '3', '01', [self.row]))
+        cache._cache = None
+        rows, entry = cache.get_block('2026', '3', '01')
+        self.assertEqual(rows, [self.row])
+        self.assertEqual(entry['query_version'], cache.QUERY_VERSION)
+        self.assertEqual(cache.get_any_block('2026', '3')[0], [self.row])
+        self.assertTrue(cache.status('2026', '3')[0]['readable'])
+        exported = cache.raw_dump()
+        cache.clear()
+        self.assertEqual(cache.merge_dump(exported), 2)
+        self.assertEqual(cache.get_block('2026', '3', '01')[1]['query_version'],
+                         cache.QUERY_VERSION)
+
     def test_older_or_invalid_import_cannot_replace_a_good_block(self):
         key = '2026|3|01'
         cache.save_block('2026', '3', '01', [self.row])
