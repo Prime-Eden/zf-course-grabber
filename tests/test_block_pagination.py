@@ -8,7 +8,7 @@ from unittest.mock import patch
 sys.path.insert(0, 'course_grabber')
 import course_cache
 import courses
-from tests.test_selection_term import prime_context
+from tests.test_selection_term import inputs, prime_context
 
 
 class ExtendedBlockPaginationTests(unittest.TestCase):
@@ -49,6 +49,95 @@ class ExtendedBlockPaginationTests(unittest.TestCase):
         request.assert_called_once()
         form = request.call_args.kwargs['data']
         return {key: form[key] for key in ('cxbj', 'fxbj') if key in form}
+
+    def second_block(self, **head):
+        if len(self.manager._categories) == 1:
+            self.manager._categories.append({'kklxdm': '20', 'xkkz_id': 'other'})
+        self.requests = []
+        def request(path, data, **kwargs):
+            self.requests.append((path, data))
+            if courses.XK_HEAD in path:
+                return True, inputs(**dict({'rwlx': '7', 'xklc': '1'}, **head)), ''
+            if courses.XK_CLASSES in path:
+                return True, [], ''
+            rows = [{'kch_id': 'C', 'jxb_id': 'J', 'rwlx': '7', 'cxbj': 0, 'fxbj': '1'}]
+            return True, {'flag': '1', 'tmpList': rows if data['kspage'] == '1' else []}, ''
+        self.manager._xk_req = request
+
+    def test_block_head_is_local_and_default_search_has_no_filter(self):
+        self.second_block()
+        rows, error = self.manager._get_block_rows('20')
+        self.assertFalse(error)
+        self.assertEqual(rows[0]['kklxdm'], '20')
+        self.assertEqual(self.requests[0][1]['xkkz_id'], 'other')
+        self.assertEqual(len(self.requests), 3)
+        for _, data in self.requests[1:]:
+            self.assertNotIn('filter_list[0]', data)
+            self.assertEqual((data['rwlx'], data['xklc']), ('7', '1'))
+        self.manager._fetch_class_list('C', kklxdm='20')
+        self.assertEqual(self.requests[-1][1]['rwlx'], '7')
+        self.assertEqual(self.requests[-1][1]['cxbj'], 0)
+        self.assertEqual(self.manager._list_payload('10', 1, 10)['rwlx'], '2')
+        self.assertNotIn('filter_list[0]', self.manager._list_payload('10', 1, 10))
+        prime_context(self.manager, self.context['term'])
+        self.assertEqual(self.manager._get_block_rows('20')[0], rows)
+        self.assertEqual(self.manager._context_fields(kklxdm='20')['rwlx'], '7')
+        self.assertEqual(len(self.requests), 4)
+
+    def test_failed_head_marks_previous_rows_stale_and_skips_new_list(self):
+        self.second_block()
+        rows, error = self.manager._get_block_rows('20')
+        self.assertFalse(error)
+        before = course_cache.raw_dump()
+        self.second_block(xklc='9')
+        with patch.object(self.manager, '_init_selection'):
+            result = self.manager.search_courses(category_kklxdm='20', refresh=True)
+        self.assertTrue(result['stale'])
+        self.assertEqual(result['raw_total'], len(rows))
+        self.assertEqual(len(self.requests), 1)
+        self.assertEqual(course_cache.raw_dump(), before)
+
+    def test_late_head_cannot_publish_or_request_another_round(self):
+        self.second_block()
+        def switch(path, data, **kwargs):
+            self.assertIn(courses.XK_HEAD, path)
+            self.manager.session.student_info['xklc'] = '2'
+            prime_context(self.manager, self.context['term'])
+            return True, inputs(xklc='1', rwlx='7'), ''
+        self.manager._xk_req = switch
+        rows, error = self.manager._get_block_rows('20')
+        self.assertTrue(error)
+        self.assertFalse(rows)
+        self.assertFalse(course_cache.raw_dump())
+        self.assertNotIn('20', self.manager._read_context()['block_fields'])
+
+    def test_incompatible_block_head_never_fetches_list(self):
+        for bad in (dict(xkxnm='2030'), dict(xkxqm='3'), dict(xklc='2'), dict(rwlx=''),
+                    dict(kklxdm='05'), dict(xkkz_id='wrong')):
+            with self.subTest(bad=bad):
+                self.second_block(**bad)
+                rows, error = self.manager._get_block_rows('20', force=True)
+                self.assertTrue(error)
+                self.assertEqual(rows, [])
+                self.assertEqual(len(self.requests), 1)
+        self.assertEqual(course_cache.raw_dump(), {})
+
+    def test_bad_second_window_does_not_publish_partial_cache(self):
+        for bad in ({}, {'tmpList': None}, {'flag': '0', 'tmpList': []},
+                    {'tmpList': [{}]}, {'tmpList': self.windows[1]}):
+            with self.subTest(bad=bad):
+                self.manager._xk_req = lambda path, data, **kw: (
+                    self.request(path, data) if data['kspage'] == '1' else (True, bad, ''))
+                result = self.search(refresh=True)
+                self.assertTrue(result.get('error'))
+                self.assertFalse(course_cache.raw_dump())
+
+    def test_round_change_does_not_reuse_previous_block(self):
+        self.search()
+        self.manager.session.student_info['xklc'] = '2'
+        prime_context(self.manager, self.context['term'])
+        self.windows = {}
+        self.assertEqual(self.search()['total'], 0)
 
     def test_live_flags_survive_same_round_only_and_never_reach_disk(self):
         self.windows = {1: self.windows[1][:3]}

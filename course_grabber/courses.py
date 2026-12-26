@@ -132,11 +132,9 @@ DROP_DEFAULTS = {
 # ---- 列表类请求的 payload 白名单（2026-09-10 实测得出）----
 # 教务对 payload 字段数敏感：发送全量 student_info（134 字段）会被直接拒绝，
 # 返回 HTML 错误页「出错啦！系统运行异常，请稍后再试」；按白名单精简后正常返回 tmpList。
-#   课程列表：13 字段 + kklxdm + filter_list[0] + kspage + jspage = 17 -> 59 门
-#   班级列表：16 字段 + kch_id = 17 -> 14 条
-# 另注意 filter_list[0] 必传，缺它课程列表会超时/无响应。
+# 官网默认列表只用 kklxdm 指定板块，额外传板块码作为筛选条件会漏课。
 XK_PART_FIELDS = ('bklx_id', 'xqh_id', 'zyfx_id', 'njdm_id', 'bh_id', 'xbm',
-                  'xslbdm', 'ccdm', 'xsbj', 'xkxnm', 'xkxqm', 'kkbk', 'rwlx')
+                  'xslbdm', 'ccdm', 'xsbj', 'xkxnm', 'xkxqm', 'kkbk', 'rwlx', 'xklc')
 
 XK_CLASS_FIELDS = ('bklx_id', 'xkxnm', 'xkxqm', 'xkkz_id', 'xqh_id', 'zyfx_id',
                    'njdm_id', 'bh_id', 'xbm', 'xslbdm', 'ccdm', 'xsbj',
@@ -376,7 +374,7 @@ class CourseManager:
         # 抢课自动化提交前的风险确认门（借鉴 cookie9 accept-risk，见 /api/monitor/start）
         self.risk_accepted = False
         self._phase_prompt = None
-        # 课程块缓存 {kklxdm 或 ''(全部板块): {'rows': [...], 'ts': float}}，见 _get_block_rows
+        # 只缓存单板块，全部板块视图从各板块最新结果合并。
         self._block_cache = {}
         # ''（全部板块）聚合会递归取各板块缓存，需可重入锁
         self._block_cache_lock = threading.RLock()
@@ -566,6 +564,7 @@ class CourseManager:
                     'xkkssj', 'xkjssj', 'xkkz_id', 'kklxdm'}
         fields = {key: value for key, value in self.session.student_info.items() if key not in excluded}
         fields.update(index)
+        entry_fields = fields.copy()
         fields.update(head)
         entry_available = index.get('iskxk') == '1' and NODATA_MESSAGE not in response
         opened = entry_available and head.get('isinxksj') == '1'
@@ -578,6 +577,7 @@ class CourseManager:
         conflict = len(phases) > 1 or any(
             index.get(k) and head.get(k) and index[k] != head[k] for k in ('xklc', 'rwlx'))
         context = {'generation': generation, 'term': term, 'fields': fields, 'categories': categories,
+                   'entry_fields': entry_fields, 'block_fields': {},
                    'phase': next(iter(phases), None), 'phase_error': conflict or not head_ok,
                    'browse_only': entry_available and head.get('isinxksj') == '0',
                    'started': started,
@@ -611,8 +611,9 @@ class CourseManager:
         context['class_flags'] = {}
         if (previous and previous['term'] == term and not context['phase_error']
                 and context['generation'] == previous['generation'] + 1
-                and self._round(previous) == self._round(context)):
+                and self._block_scope(previous) == self._block_scope(context)):
             context['class_flags'] = previous['class_flags']
+            context['block_fields'] = previous['block_fields'].copy()
         if term and term != (self.xnm, self.xqm):
             self.stop_monitoring()
             self.xnm, self.xqm = term
@@ -709,6 +710,39 @@ class CourseManager:
             return {'courses': [], 'error': 'unexpected response'}
         return dict(catalog.parse_selected(data), term={'xnm': term[0], 'xqm': term[1]}, generation=context['generation'])
 
+    def _block_scope(self, context):
+        return self._round(context), tuple((c['kklxdm'], c['xkkz_id']) for c in context['categories'])
+
+    def _load_block_fields(self, kk, context):
+        """首板块已随入口补头。其他板块独立读取，不能改变监控的入口快照。"""
+        categories = context['categories']
+        cat = next((c for c in categories if c['kklxdm'] == kk), None)
+        if not cat or not cat.get('xkkz_id'):
+            return '当前入口无此板块'
+        if not self._context_current(context) or context['phase_error']:
+            return '板块入口已失效或轮次不明'
+        first = context['fields']
+        if not first.get('xklc') or not first.get('rwlx'):
+            return '缺少入口轮次'
+        if cat is categories[0]:
+            return ''
+        ok, text, error = self._xk_req(_xk_url(XK_HEAD) + '&layout=default',
+            data={'xkkz_id': cat['xkkz_id'], 'xszxzt': '1', 'kspage': '0'}, retry=False)
+        if not ok:
+            return error or '板块补头失败'
+        head = _hidden_inputs(text) if isinstance(text, str) else {}
+        year, semester = context['term']
+        expected = {'xkxnm': year, 'xkxqm': semester, 'kklxdm': kk, 'xkkz_id': cat['xkkz_id'],
+                    'xklcmc': first.get('xklcmc')}
+        if (not head.get('rwlx', '').strip() or head.get('xklc') != first['xklc']
+                or any(v and head.get(k) and head[k] != v for k, v in expected.items())):
+            return '板块补头缺失或与当前学期、轮次、板块不符'
+        if not self._context_current(context):
+            return '补头期间上下文已变化'
+        context['block_fields'][kk] = {
+            k: head.get(k, context['entry_fields'].get(k, '')) for k in XK_PART_FIELDS + XK_CLASS_FIELDS}
+        return ''
+
     def _list_payload(self, kk, kspage, jspage, context=None):
         """构造 XK_DISPLAY 课程列表请求体（白名单 + 板块 + 窗口）。
 
@@ -719,12 +753,11 @@ class CourseManager:
         否则缓存会绑死首次查询的关键词（教务实测忽略 kcm，但不能赌它永远忽略）。
         """
         context = context or self._read_context()
-        info = context['fields']
+        info = context['block_fields'].get(kk, context['fields'])
         data = {k: info.get(k, '') for k in XK_PART_FIELDS}
         data.update({
             "xkxnm": context["term"][0], "xkxqm": context["term"][1],
             "kklxdm": kk,
-            "filter_list[0]": kk,   # 必传：缺它课程列表无响应/超时
             "kspage": str(kspage),
             "jspage": str(jspage),
         })
@@ -739,20 +772,19 @@ class CourseManager:
             pass
 
     @staticmethod
-    def _collect_class_flags(flags, payload, kk, context):
-        if not isinstance(payload, dict) or not isinstance(payload.get('tmpList'), list):
-            return
-        year, semester = context['term']
+    def _collect_class_flags(flags, raw, kk, term, fields):
+        year, semester = term
         expected = {'xkxnm': year, 'xkxqm': semester, 'kklxdm': kk,
-                    'xklc': context['fields'].get('xklc'), 'rwlx': context['fields'].get('rwlx')}
-        for row in payload['tmpList']:
+                    'xklc': fields['xklc'], 'rwlx': fields['rwlx']}
+        for row in raw:
+            if any(row.get(k) not in (None, '') and str(row[k]) != v for k, v in expected.items()):
+                raise ValueError('课程列表与当前板块、学期或轮次不符')
             cid = str(row.get('kch_id') or row.get('kch') or '')
             if not cid:
                 continue
             pair = (row.get('cxbj'), row.get('fxbj'))
             # 同一课程跨窗口、跨班级必须一致。缺项或冲突后不再用后续行覆盖。
             if (any(type(v) not in (str, int, float) or not str(v).strip() for v in pair)
-                    or any(k in row and str(row[k]) != v for k, v in expected.items())
                     or flags.get(cid, pair) != pair):
                 flags[cid] = None
             else:
@@ -771,15 +803,23 @@ class CourseManager:
 
         Returns:
             (rows, err)：rows 为去重后的行（沿用 _parse_list 键名，含 kklxdm）；
-            err 为错误或触顶未完整的提示，'' 表示空窗口或无新增正常结束。
+            仅正常空窗口结束时 err 为空。重复窗口不能证明已完整读取。
             出错时 rows 可能只有已抓到的部分（调用方判断后决定是否用旧缓存兜底）。
         """
         context = context or self._read_context()
         rows, seen = [], set()
         flags = {}
         sample_payload = None
-        err = ''
+        err = self._load_block_fields(kk, context)
+        if err:
+            if self._context_current(context):
+                context['class_flags'].pop(kk, None)
+                context['block_fields'].pop(kk, None)
+            return [], err
+        fields = context['block_fields'].get(kk, context['fields'])
         for w in range(1, max_windows + 1):
+            if not self._context_current(context):
+                return [], '查询期间上下文已变化'
             kspage = (w - 1) * BLOCK_WINDOW_SIZE + 1
             jspage = w * BLOCK_WINDOW_SIZE
             try:
@@ -788,8 +828,13 @@ class CourseManager:
                     data=self._list_payload(kk, kspage, jspage, context), expect_json=True, retry=False)
                 if not ok:
                     break
+                raw = payload.get('tmpList') if isinstance(payload, dict) else None
+                flag = str(payload.get('flag', '1')) if isinstance(payload, dict) else ''
+                if not isinstance(raw, list) or not (flag == '1' or (flag == '-1' and not raw and not payload.get('msg'))):
+                    err = '课程列表响应异常，未完整读取'
+                    break
                 result = self._parse_list(payload)
-                self._collect_class_flags(flags, payload, kk, context)
+                self._collect_class_flags(flags, raw, kk, context['term'], fields)
                 if sample and w == 1:
                     sample_payload = payload
             except Exception as e:
@@ -798,19 +843,24 @@ class CourseManager:
             rows_w = result.get("courses") or []
             if not rows_w:
                 break                       # 空窗口 = 到底
-            new = [r for r in rows_w
-                   if r.get("class_id") and r["class_id"] not in seen]
-            seen.update(r["class_id"] for r in rows_w if r.get("class_id"))
-            rows.extend(new)
-            if not new:
-                break                       # 全是重复行：教务在原地打转，到此为止
+            before = len(rows)
+            for row in rows_w:
+                key = (row.get('course_id'), row.get('class_id'))
+                if not all(type(v) in (str, int) and str(v).strip() for v in key):
+                    err = '课程列表缺少标识或板块不符'
+                    break
+                if key not in seen:
+                    row['kklxdm'] = kk
+                    seen.add(key)
+                    rows.append(row)
+            if err or len(rows) == before:
+                err = err or '课程列表窗口重复，无法确认已完整读取'
+                break
         else:
             err = '课程列表达到窗口上限，结果未完整，请稍后重试'
         with self._task_lock:
             if self._context_current(context):
-                fields = context['fields']
-                if (not err and not context['phase_error'] and fields.get('xklc') and fields.get('rwlx')
-                        and any(cat['kklxdm'] == kk for cat in context['categories'])):
+                if not err:
                     context['class_flags'][kk] = flags
                 else:
                     context['class_flags'].pop(kk, None)
@@ -824,6 +874,10 @@ class CourseManager:
         key = (*term, kk or '')
         with self._block_cache_lock:
             old = self._block_cache.get(key)
+            scope = self._block_scope(context)
+            changed = old and old['scope'] != scope
+            if changed:
+                old = None
             if old and not force and self._now() - old['ts'] < BLOCK_CACHE_TTL:
                 if self._block_source.get(key) != 'disk':
                     self._block_source[key] = 'memory'
@@ -836,20 +890,25 @@ class CourseManager:
                     rows.extend(values)
                     if error:
                         errors.append(error)
+                        if not self._context_current(context):
+                            return [], error
+                        if error in ('throttle', 'session', 'verification'):
+                            break
                     timestamp = self._block_ts.get((*term, block))
                     if timestamp is not None:
                         times.append(timestamp)
                 child_keys = [(*term, category['kklxdm']) for category in context['categories']]
                 if self._context_current(context):
-                    if not errors:
-                        self._block_cache[key] = {'rows': rows, 'ts': self._now()}
                     self._block_source[key] = ('disk' if any(self._block_source.get(k) == 'disk' for k in child_keys) else 'live')
                     self._block_ts[key] = min(times) if times else None
+                else:
+                    return [], '查询期间上下文已变化'
                 return rows, '; '.join(dict.fromkeys(errors))
             import course_cache
-            disk_rows, entry = course_cache.get_block(*term, kk)
+            # 磁盘留档没有轮次，已知切轮时不得把上一轮的留档当成当前结果。
+            disk_rows, entry = (None, None) if changed else course_cache.get_block(*term, kk)
             if not force and not old and disk_rows:
-                self._block_cache[key] = {'rows': disk_rows, 'ts': self._now()}
+                self._block_cache[key] = {'rows': disk_rows, 'ts': self._now(), 'scope': scope}
                 self._block_source[key] = 'disk'
                 self._block_ts[key] = entry.get('ts')
                 return disk_rows, ''
@@ -862,7 +921,7 @@ class CourseManager:
             if not self._context_current(context):
                 return [], '查询期间上下文已变化，已丢弃旧结果'
             if not error:
-                self._block_cache[key] = {'rows': rows, 'ts': self._now()}
+                self._block_cache[key] = {'rows': rows, 'ts': self._now(), 'scope': scope}
                 self._block_source[key] = 'live'
                 self._block_ts[key] = self._now()
                 if rows:
@@ -881,8 +940,11 @@ class CourseManager:
         """清空课程块缓存（换轮次/学期或需要强制新鲜时用）。"""
         with self._block_cache_lock:
             self._block_cache.clear()
+            self._block_source.clear()
+            self._block_ts.clear()
             if self._selection_context:
                 self._selection_context['class_flags'].clear()
+                self._selection_context['block_fields'].clear()
 
     def search_courses(self, keyword="", category_kklxdm=None, page=1,
                        enrich=False, distinct=True, page_size=SEARCH_PAGE_SIZE,
@@ -1060,7 +1122,7 @@ class CourseManager:
         term = context['term']
         if self._selection_key(xnm or term[0], xqm or term[1], '')[:2] != term:
             raise ValueError('任务学期与当前目标学期不一致，请明确切期后重建计划')
-        info = context['fields']
+        info = context['block_fields'].get(kklxdm, context['fields'])
         cat = next((c for c in context['categories'] if c['kklxdm'] == kklxdm), None) if kklxdm else None
         cat = cat or (context['categories'][0] if context['categories'] else {})
         return {'xkkz_id': cat.get('xkkz_id') or info.get('xkkz_id', ''),
