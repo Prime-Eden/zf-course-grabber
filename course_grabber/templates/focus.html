@@ -2,7 +2,7 @@
 body:has(#focusDialog[open]){overflow:hidden}
 #focusDialog{width:100%;height:100dvh;max-width:none;max-height:none;border:none;border-radius:0;background:var(--bg);font-family:var(--font);opacity:0;transform:translateY(6px);transition:opacity .16s ease-out,transform .16s ease-out,display .16s allow-discrete,overlay .16s allow-discrete}
 #focusDialog[open]{opacity:1;transform:none}
-@starting-style{#focusDialog[open]{opacity:0;transform:translateY(6px)}}
+@starting-style{ #focusDialog[open]{opacity:0;transform:translateY(6px)}}
 .fc-shell{width:min(1440px,100%);margin:auto;padding:0 clamp(16px,4vw,64px) 32px}
 .fc-header,.fc-row,.fc-actions,.fc-heading{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
 .fc-header{position:sticky;top:0;z-index:3;background:var(--bg);padding:16px 0;box-shadow:0 0 0 100vmax var(--bg);clip-path:inset(0 -100vmax);border-bottom:1px solid var(--border)}
@@ -53,8 +53,8 @@ body:has(#focusDialog[open]){overflow:hidden}
 #focusStopMessage{margin:0;font-size:13px;line-height:1.6}
 #focusStopMessage:not(:empty){padding-top:12px}
 #focusDialog[data-stopping=true] #focusStop{cursor:wait}
-@media(hover:hover) and (pointer:fine){#focusDialog .fc-actions button:not(:disabled):hover{background:var(--brand-soft)}}
-@media(prefers-reduced-motion:reduce){#focusDialog{transition:none;transform:none}#focusDialog .fc-strip i,#focusDialog .fc-task::before{transition:none}#focusDialog .fc-actions button:active{transform:none}}
+@media(hover:hover) and (pointer:fine){ #focusDialog .fc-actions button:not(:disabled):hover{background:var(--brand-soft)}}
+@media(prefers-reduced-motion:reduce){ #focusDialog{transition:none;transform:none}#focusDialog .fc-strip i,#focusDialog .fc-task::before{transition:none}#focusDialog .fc-actions button:active{transform:none}}
 #focusWeek .panel{box-shadow:var(--shadow-hover)}
 #focusWeek #xkPanelToggle{display:none}
 #focusWeek .week-grid{grid-auto-rows:minmax(36px,auto)}
