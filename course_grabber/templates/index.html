@@ -397,6 +397,19 @@ input[type=checkbox],input[type=radio]{accent-color:var(--brand)}
     <p>显示偏好自动保存在此浏览器。</p>
   </form>
 </dialog>
+<dialog id="termDialog" aria-labelledby="termTitle" aria-describedby="termHelp">
+  <form id="termForm">
+    <h2 id="termTitle">选择要选课的学期</h2>
+    <p id="termHelp">请按学校选课通知选择开课学期，可能与当前上课的学期不同。不确定时可以稍后再选。</p>
+    <div class="term-fields">
+      <label>学年<select name="xnm" required autofocus><option value="">请选择学年</option></select></label>
+      <label>学期<select name="xqm" required><option value="">请选择学期</option><option value="1">第一学期</option><option value="2">第二学期</option></select></label>
+    </div>
+    <p id="termError" role="alert"></p>
+    <small>确认后加载课程和课表，不会提交选课或启动监控。</small>
+    <footer><button type="button" id="termCancel">稍后再选</button><button type="submit" class="btn-pri">确认学期</button></footer>
+  </form>
+</dialog>
 <dialog id="commands" aria-label="快速操作">
   <label><svg class="ui-icon" aria-hidden="true"><use href="#ui-search"/></svg><input type="search" aria-label="查找操作" placeholder="查找页面或操作" autofocus><kbd>Esc</kbd></label>
   <div class="commands-list"></div>
@@ -508,7 +521,7 @@ input[type=checkbox],input[type=radio]{accent-color:var(--brand)}
 </section>
 <section class="panel" id="xkSchedulePanel">
   <div class="panel-h"><svg class="ui-icon" aria-hidden="true"><use href="#ui-calendar"/></svg>已选周课表 <span class="sub" id="weekStatus"></span>
-    <button class="push" onclick="syncXkSchedule()"><svg class="ui-icon" aria-hidden="true"><use href="#ui-refresh"/></svg>同步课表</button>
+    <button class="push" id="syncWeek" onclick="syncXkSchedule()"><svg class="ui-icon" aria-hidden="true"><use href="#ui-refresh"/></svg>同步课表</button>
     <button onclick="toggleXkPanel()" id="xkPanelToggle" aria-expanded="true">收起</button>
   </div>
   <div id="xkSchedBody">
@@ -624,37 +637,29 @@ function esc(s){return String(s==null?'':s).replace(/&/g,'&amp;').replace(/</g,'
 
 function showErr(m){const e=document.getElementById('loginErr');e.textContent=m;e.classList.remove('hidden')}
 
-/* ---- 统一 API 层 ----
-   2026-09-11 加。此前每个调用各自 catch 且多数写成 catch(e){}
-   （静默吞异常），结果是「登录成功了但界面空白，只显示 session 已过期」，
-   用户无法判断究竟是登录失效、选课未开放，还是教务限流。
-
-   现在所有请求走这里：
-     - 失败时调 /api/health 拿准确原因（error_kind）
-     - 命中 session 才提示重新登录，其他情形给对应说明
-*/
-let healthCache={ts:0,data:null};
-
+// 手动确认后读取当前状态，强制刷新会重建入口并丢失刚确认的学期。
 async function getHealth(force){
-  const now=Date.now();
-  if(!force&&healthCache.data&&now-healthCache.ts<15000)return healthCache.data;
   try{
-    const r=await fetch('/api/health'+(force?'?force=1':''));
-    const d=await r.json();
-    healthCache={ts:now,data:d};
-    return d;
+    const r=await fetch('/api/health?force='+(force?'1':'0'));
+    return await r.json();
   }catch(e){
-    return {ok:false,logged_in:false,error_kind:'network',message:'无法连接本地服务：'+e.message};
+    return {ok:false,logged_in:false,error_kind:'local',message:e instanceof SyntaxError?'本地助手返回了无法识别的状态，请刷新页面':'无法连接本地助手，请检查服务是否运行'};
   }
 }
 
-/* 统一的失败说明。session 才触发重登，其余只提示原因。 */
-async function explainFailure(prefix){
-  const h=await getHealth(true);
-  if(h.error_kind==='session'){
-    return (prefix?prefix+'：':'')+'登录状态已失效，请重新登录';
+function entryState(h){
+  return h.error_kind||h.selection?.state||h.term?.source;
+}
+function entryMessage(h){
+  switch(entryState(h)){
+    case 'not_open':return h.selection?.message||h.message||'选课暂未开放';
+    case 'confirmation_required':return '教务未能确定目标学期，请按学校选课通知选择。';
+    case 'verification':return '教务要求验证或拒绝访问，请前往教务官网核实。';
+    case 'session':return '登录已失效，请重新登录。';
+    case 'throttle':return '教务请求过于频繁，请稍后刷新。';
+    case 'network':return '暂时无法连接教务系统，请稍后刷新。';
+    default:return h.message||h.selection?.message||'暂时无法确认选课状态，请刷新。';
   }
-  return (prefix?prefix+'：':'')+(h.message||'操作失败');
 }
 
 /* 状态条：把选课轮次/时段/异常原因显式展示，避免"数据不实时却看不出来" */
@@ -674,13 +679,40 @@ function selectionPayload(){
   if(!lastSearchData||!lastSearchData.term)throw new Error('请先查询当前目标学期课程');
   return {...lastSearchData.term,generation:lastSearchData.generation};
 }
-async function confirmSelectionTerm(generation){
-  const xnm=prompt('确认选课目标学年（四位起始年）：');if(xnm===null)return;
-  const xqm=prompt('确认目标学期（1 或 2）：');if(xqm===null)return;
-  const r=await fetch('/api/selection/term',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({xnm,xqm,generation})});
-  const d=await r.json();alert(d.message||'确认失败');if(!d.ok)return;
-  healthCache={ts:0,data:null};const h=await getHealth(false);renderHealthStrip(h);categories=h.categories||[];renderCatTabs();doSearch();
-  syncXkSchedule();
+const termDialog=document.getElementById('termDialog');
+const termForm=document.getElementById('termForm');
+const termError=document.getElementById('termError');
+const year=new Date().getFullYear();
+for(let y=year+1;y>=year-8;y--)termForm.elements.xnm.add(new Option(y+'–'+(y+1)+' 学年',String(y)));
+const termSubmit=termForm.querySelector('[type=submit]');
+const termCancel=document.getElementById('termCancel');
+termCancel.onclick=()=>termDialog.close();
+termDialog.oncancel=e=>{if(termSubmit.disabled)e.preventDefault()};
+function confirmSelectionTerm(generation){
+  termForm.reset();
+  termError.textContent='';
+  termForm.onsubmit=async event=>{
+    event.preventDefault();
+    if(termSubmit.disabled)return;
+    termCancel.disabled=termSubmit.disabled=true;
+    termSubmit.textContent='确认中…';
+    termError.textContent='';
+    try{
+      const {xnm,xqm}=termForm.elements;
+      const r=await fetch('/api/selection/term',{method:'POST',headers:{'Content-Type':'application/json'},
+        body:JSON.stringify({xnm:xnm.value,xqm:xqm.value,generation})});
+      const d=await r.json();
+      if(!d.ok){termError.textContent=d.message||d.error||'学期未确认，请刷新状态后重试。';return}
+      termDialog.close();
+      await refreshAll(false);
+    }catch(e){
+      termError.textContent='未收到学期确认结果，请关闭窗口后刷新状态核对。';
+    }finally{
+      termCancel.disabled=termSubmit.disabled=false;
+      termSubmit.textContent='确认学期';
+    }
+  };
+  termDialog.showModal();
 }
 function termLabel(term){
   const semester={'3':'第一学期','12':'第二学期'}[term.xqm];
@@ -691,31 +723,27 @@ function renderHealthStrip(h){
   const el=document.getElementById('healthStrip');
   if(!el)return;
   if(!h){el.classList.add('hidden');return}
-  let cls='hs-ok',txt=h.message||'';
-  if(!h.ok){cls='hs-bad'}
-  else if(h.round&&h.round.fallback_used){cls='hs-warn';}
-  const r=h.round||{};
-  const extra=[];
-  if(r.rwlx)extra.push('rwlx='+esc(r.rwlx));
-  if(r.xklc)extra.push('xklc='+esc(r.xklc));
-  if(r.isinxksj)extra.push('isinxksj='+esc(r.isinxksj));
-  el.className='health-strip '+cls;
-  el.innerHTML=(h.term?'<b>'+termLabel(h.term)+'</b>':'')+'<span>'+esc(txt)+'</span>'+
+  const state=entryState(h);
+  const needsTerm=state==='confirmation_required'&&Number.isInteger(h.term?.generation);
+  const known=h.term&&!['stale','confirmation_required'].includes(h.term.source)&&!needsTerm;
+  const warning=needsTerm||state==='not_open'||state==='not_ready'||h.round?.fallback_used;
+  el.className='health-strip '+(warning?'hs-warn':h.ok?'hs-ok':'hs-bad');
+  const extra=['rwlx','xklc','isinxksj'].filter(k=>h.round?.[k]).map(k=>k+'='+esc(h.round[k]));
+  el.innerHTML=(known?'<b>'+termLabel(h.term)+'</b>':'')+'<span>'+esc(entryMessage(h))+'</span>'+
     (extra.length?'<span class="hs-meta" data-field="round">'+extra.join(' · ')+'</span>':'')+
-    '<button class="hs-refresh" id="confirmTerm">确认目标学期</button>'+
+    (needsTerm?'<button class="btn-pri" id="confirmTerm">选择学期</button>':'')+
+    (state==='not_open'?'<button class="hs-refresh" id="planOffline">离线挑课</button>':'')+
     '<button class="hs-refresh" onclick="refreshAll()">刷新状态</button>';
-  const generation=h.term?.generation;
-  el.querySelector('#confirmTerm').onclick=()=>confirmSelectionTerm(generation);
-  el.classList.remove('hidden');
+  if(needsTerm)el.querySelector('#confirmTerm').onclick=()=>confirmSelectionTerm(h.term.generation);
+  if(state==='not_open')el.querySelector('#planOffline').onclick=()=>document.getElementById('openPlanner').click();
 }
 
-async function refreshAll(){
-  const h=await getHealth(true);
-  renderHealthStrip(h);
-  if(h.ok){
-    categories=h.categories||categories;
-    renderCatTabs();
-    if(activePage==='xk')doSearch();
+async function refreshAll(force=true){
+  const h=await getHealth(force);
+  loadCategories(h);
+  if(activePage==='xk'){
+    doSearch();
+    if(!xkLoaded)syncXkSchedule();
   }
   return h;
 }
@@ -740,13 +768,12 @@ async function doLogin(){
       return;
     }
     loggedIn=true;
-    healthCache={ts:0,data:null};
     await showMain();
   }catch(e){showErr('无法连接本地助手，请检查服务是否运行。')}
   finally{pwd.value='';btn.disabled=false;btn.textContent='登录'}
 }
 
-async function showMain(){document.getElementById('loginSec').classList.add('hidden');document.getElementById('mainWrap').classList.remove('hidden');document.getElementById('topnav').style.display='flex';await loadCategories();navTo('xk');startPoll();if(!xkLoaded){syncXkSchedule()}}
+async function showMain(health){document.getElementById('loginSec').classList.add('hidden');document.getElementById('mainWrap').classList.remove('hidden');document.getElementById('topnav').style.display='flex';loadCategories(health||await getHealth(true));navTo('xk');startPoll();if(!xkLoaded){syncXkSchedule()}}
 
 const workspace=document.getElementById('page-xk');
 const viewButtons=document.querySelectorAll('.views button');
@@ -786,6 +813,7 @@ const shortcuts=[
     if(activePage!=='xk')navTo('xk');
     if(workspace.dataset.view==='monitor')setView('arrange');
     const search=document.getElementById('searchKw');
+    if(search.disabled){document.querySelector('#searchRes button')?.focus();return}
     search.focus();
     search.select();
   }],
@@ -852,18 +880,19 @@ async function doLogout(){try{await fetch('/api/logout',{method:'POST'})}catch(e
 
 function startPoll(){if(pollTimer)clearInterval(pollTimer);refreshTasks();pollTimer=setInterval(refreshTasks,3000)}
 
-async function loadCategories(){
-  const h=await getHealth(true);
+let entryBlock='';
+function loadCategories(h){
   renderHealthStrip(h);
-  if(!h.ok){
-    // 不再静默吞掉：把真实原因显示在分类栏，用户一眼能看到是哪种问题
-    const c=document.getElementById('catTabs');
-    if(c)c.innerHTML='<div class="ctab act" title="'+esc(h.message||'')+'">'+esc(h.message||'无法加载板块')+'</div>';
-    categories=[];
-    return;
+  const state=entryState(h);
+  entryBlock=h.ok?'':state==='confirmation_required'?'选择目标学期后即可加载课程。':
+    state==='not_open'?'选课暂未开放，可先使用离线挑课规划课程。':entryMessage(h);
+  for(const control of document.querySelectorAll('#catalogPanel .filter-bar :is(input[type=search],select,button),#syncWeek')){
+    control.disabled=!!entryBlock;
   }
-  categories=h.categories||[];
-  renderCatTabs();
+  categories=h.ok?h.categories||[]:[];
+  if(!categories.some(c=>c.kklxdm===activeKklxdm))activeKklxdm='';
+  if(entryBlock)document.getElementById('catTabs').replaceChildren();
+  else renderCatTabs();
 }
 
 function renderCatTabs(){
@@ -890,12 +919,19 @@ async function doSearch(page,refresh,picks){const sequence=++searchSequence;sear
   document.getElementById('catLabel').textContent=picks?'离线候选':categories.find(t=>t.kklxdm===activeKklxdm)?.name||'全部课程';
   clearClassPreview();
   lastSearchData=null;
+  if(entryBlock&&refresh)return refreshAll();
+  if(entryBlock){
+    const next=document.querySelector('#confirmTerm,#planOffline')||document.querySelector('#healthStrip .hs-refresh');
+    c.innerHTML='<div class="empty">'+esc(entryBlock)+'<br><button class="entry-action">'+esc(next.textContent)+'</button></div>';
+    c.querySelector('button').onclick=()=>next.click();
+    return;
+  }
   c.innerHTML='<div class="empty">查询中…</div>';try{
   // page_size:0 => 后端一次返回**全部**课程；此后翻页走本地切片（goPage），零请求。
   // 2026-09-14：原实现每次翻页都发请求，块缓存一过期就要重抓整板块（2~3 秒）。
   const r=await fetch('/api/search',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({keyword:kw,kklxdm:activeKklxdm,page:1,page_size:0,refresh:!!refresh,distinct:true,enrich:false})});const d=await r.json();if(sequence!==searchSequence)return;
   if(d.ok===false){
-    const message=d.message||d.error||await explainFailure('查询失败');
+    const message=d.message||d.error||'课程查询失败，请刷新状态核对';
     if(sequence===searchSequence)c.innerHTML='<div class="empty">'+esc(message)+'</div>';
     return;
   }
@@ -1373,6 +1409,11 @@ async function syncXkSchedule(){
   const sequence=++weekSequence,box=document.getElementById('xkMiniTable');
   xkClearDetail();xkLoaded=false;
   document.getElementById('weekStatus').textContent='';
+  if(entryBlock){
+    box.innerHTML='<div class="empty">暂时无法同步目标学期的已选课程。<br><button class="entry-action">查看我的课表</button></div>';
+    box.querySelector('button').onclick=()=>navTo('kbcx');
+    return;
+  }
   box.innerHTML='<div class="empty">同步中…</div>';
   try{
     const r=await fetch('/api/selected',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'});
@@ -1412,11 +1453,10 @@ async function boot(){
       const r=await fetch('/api/login/restore',{method:'POST'});
       const d=await r.json();
       if(!d.ok){if(d.error)showErr(d.error);return}
-      healthCache={ts:0,data:null};
     }
     loggedIn=true;
-    await showMain();
-  }catch(e){showErr('无法连接本地助手，请检查服务是否运行。')}
+    await showMain(h.logged_in&&h.error_kind!=='session'?h:null);
+  }catch(e){showErr('未能初始化工作台，请刷新页面。')}
   finally{
     document.getElementById('bootHint').classList.add('hidden');
     document.getElementById('loginBtn').disabled=false;

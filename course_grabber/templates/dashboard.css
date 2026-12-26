@@ -62,6 +62,20 @@ body:has(#loginSec:not(.hidden)){background:radial-gradient(ellipse at 50% 0,var
 .panel-h button:not(.btn-pri),.nav-actions>button:not(.focus-launch),.health-strip .hs-refresh{background:transparent;color:var(--text-2);border-color:transparent}
 .health-strip .hs-refresh{font-size:12px;min-height:28px}
 .health-strip.hs-ok{background:transparent;border:0;padding:0 4px}
+.health-strip.hs-warn{background:var(--warn-soft);border-color:color-mix(in srgb,var(--warn) 26%,transparent)}
+.health-strip span{overflow-wrap:anywhere}
+.entry-action{margin-top:12px;background:var(--brand-soft);color:var(--brand);border-color:transparent;padding:7px 14px}
+#catalogPanel .filter-bar :is(input,select):disabled{opacity:.62;cursor:not-allowed}
+#termDialog{width:min(438px,94vw);padding:22px;box-shadow:0 16px 65px #07163338}
+#termTitle{font-size:19px}
+#termHelp,#termForm small{display:block;color:var(--text-2);margin-top:8px;line-height:1.65}
+.term-fields{display:grid;grid-template-columns:1.3fr 1fr;gap:12px;margin:20px 0 12px}
+.term-fields label{font-size:13px;font-weight:600;min-width:0}
+.term-fields select{display:block;width:100%;margin-top:6px;min-height:42px;padding:6px 8px;font-weight:400;background:var(--raised);border:1px solid var(--border-strong);border-radius:7px}
+#termError{color:var(--err);font-size:13px}
+#termForm footer{display:flex;gap:8px;justify-content:flex-end;margin-top:20px}
+#termForm button{padding:8px 16px}
+@media(max-width:410px){.term-fields{grid-template-columns:1fr}}
 .hs-ok>b+span:before,.task-state:before{content:"";width:6px;height:6px;border-radius:50%;display:inline-block;background:currentColor;margin-right:6px;vertical-align:2px}
 .hs-ok>b+span:before{color:var(--ok)}
 #activity .log-box:empty:before{content:"开始或停止监控、变更计划后，记录会显示在这里。";color:var(--text-2);font:13px var(--font)}
