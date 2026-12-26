@@ -363,6 +363,18 @@ input[type=checkbox],input[type=radio]{accent-color:var(--brand)}
 .health-strip .hs-refresh{margin-left:auto;padding:2px 8px;font-size:11px;cursor:pointer;
   border:1px solid currentColor;border-radius:4px;background:transparent;color:inherit}
 
+#openPlanner{width:100%;margin-top:16px;color:var(--brand);background:var(--bg)}
+#planner{margin:auto;width:min(680px,94vw);max-height:92dvh;padding:18px;border:0;border-radius:var(--radius-l);color:var(--text);font:14px/1.55 var(--font)}
+#planner::backdrop{background:rgba(15,23,42,.42)}
+#planner .tools{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:10px 0}
+#planner h2{font-size:18px;margin-right:auto}
+#planner p,#planner small{display:block;font-size:13px;color:var(--text-2)}
+#planner :is(input[type=search],select){min-width:0;max-width:100%;height:36px;padding:0 8px;border:1px solid var(--border-strong);border-radius:var(--radius-s)}
+#planner input[type=search]{flex:1 1 210px}
+#catalogRows{max-height:43dvh;overflow:auto;overscroll-behavior:contain}
+#catalogRows label{display:flex;align-items:center;gap:12px;padding:9px;border-top:1px solid var(--border);overflow-wrap:anywhere;cursor:pointer}
+#catalogRows label:is(:hover,:has(:checked)){background:var(--bg)}
+#catalogRows input{width:16px;height:16px;flex:none;accent-color:var(--brand)}
 </style>
 
 </head>
@@ -404,7 +416,30 @@ input[type=checkbox],input[type=radio]{accent-color:var(--brand)}
     <button class="btn btn-pri" id="loginBtn" type="submit" disabled>登录</button>
   </form>
   <a class="login-help" href="https://ijw.hzcu.edu.cn/xtgl/login_slogin.html" target="_blank" rel="noopener noreferrer">在教务官网核对账号或完成验证 ↗</a>
+  <button class="btn" id="openPlanner" type="button">离线挑课 · 无需登录</button>
 </section>
+
+<dialog id="planner" aria-labelledby="plannerTitle">
+  <div class="tools"><h2 id="plannerTitle">离线挑课</h2><button class="btn" id="closePlanner">关闭</button></div>
+  <p>仅供规划，无实时余量。候选保存在本浏览器，所有账号共用，不会加入选课任务或授权提交。</p>
+  <div class="tools">
+    <button class="btn" id="pickCatalog">选择目录文件</button>
+    <input type="file" id="catalogFile" accept=".json,application/json" hidden>
+    <span id="catalogStatus" role="status"></span>
+  </div>
+  <div class="tools">
+    <input type="search" id="catalogQuery" placeholder="课程名、课程代码或课程 ID" aria-label="搜索离线课程" autofocus>
+    <select id="catalogBlock" aria-label="课程板块"></select>
+    <label><input type="checkbox" id="onlyPicks"> 仅看候选</label>
+  </div>
+  <div id="catalogRows"></div>
+  <div class="tools">
+    <span id="pickCount" style="margin-right:auto" role="status"></span>
+    <button class="btn" id="clearPicks">清空候选</button>
+    <button class="btn btn-pri" id="exportPicks">导出候选</button>
+  </div>
+  <p id="pickWarning" role="alert"></p>
+</dialog>
 
 <div class="wrap hidden" id="mainWrap">
 
@@ -436,13 +471,14 @@ input[type=checkbox],input[type=radio]{accent-color:var(--brand)}
 
 <div class="panel" style="max-height:calc(100vh - 100px)">
 
-<div class="panel-h"><span>📚</span> 板块课<span style="font-weight:400;font-size:11px;color:#888;margin-left:8px" id="catLabel">全部课程</span></div>
+<div class="panel-h"><span>📚</span> 板块课<span style="font-weight:400;font-size:11px;color:#888;margin-left:8px" id="catLabel">全部课程</span>
+<button class="btn btn-out" id="openPlannerMain" style="margin-left:auto">离线挑课</button></div>
 
 <div class="panel-b">
 
 <div class="filter-bar">
 
-<input type="text" id="searchKw" placeholder="课程名/教师/编号" onkeydown="if(event.key==='Enter')doSearch()">
+<input type="text" id="searchKw" placeholder="课程名/课程代码/教师/编号" onkeydown="if(event.key==='Enter')doSearch()">
 
 <select id="fltGroup" onchange="rerenderResults()" title="按课程组筛选（清单来自教务处「通识类目录」公告）" style="padding:4px 6px;font-size:12px;border:1px solid #ddd;border-radius:4px">
 <option value="">全部课程组</option>
@@ -745,7 +781,7 @@ async function doSearch(page,refresh){const sequence=++searchSequence;searchPage
   c.innerHTML='<div class="empty">查询中…</div>';try{
   // page_size:0 => 后端一次返回**全部**课程；此后翻页走本地切片（goPage），零请求。
   // 2026-09-14：原实现每次翻页都发请求，块缓存一过期就要重抓整板块（2~3 秒）。
-  const r=await fetch('/api/search',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({keyword:kw,kklxdm:activeKklxdm,page:1,page_size:0,refresh:!!refresh,distinct:true,enrich:false})});const d=await r.json();if(sequence!==searchSequence)return;
+  const r=await fetch('/api/search',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({keyword:'',kklxdm:activeKklxdm,page:1,page_size:0,refresh:!!refresh,distinct:true,enrich:false})});const d=await r.json();if(sequence!==searchSequence)return;
   if(d.ok===false){
     const message=d.message||d.error||await explainFailure('查询失败');
     if(sequence===searchSequence)c.innerHTML='<div class="empty">'+esc(message)+'</div>';
@@ -753,6 +789,14 @@ async function doSearch(page,refresh){const sequence=++searchSequence;searchPage
   }
   if(d.term)acceptSelectionTerm({...d.term,generation:d.generation});
   if(d.error&&!(d.courses&&d.courses.length)){c.innerHTML='<div class="empty">'+esc(d.error)+'</div>';return}
+  if(kw){
+    const query=kw.replaceAll('　',' ').toLowerCase();
+    d.courses=d.courses.filter(x=>[x.name,x.course_id,x.id,x.course_code,x.teacher,x.class_name,x.class_id,
+      ...(x.classes||[]).flatMap(cl=>[cl.class_name,cl.jxb_id,cl.teacher])]
+      .some(value=>String(value||'').replaceAll('　',' ').toLowerCase().includes(query)));
+    d.keyword=kw;
+    d.filtered_total=d.courses.length;
+  }
   renderResults(d);
 }catch(e){if(sequence===searchSequence)c.innerHTML='<div class="empty">'+esc(e.message||'网络错误')+'</div>'}}
 
@@ -1156,7 +1200,120 @@ async function boot(){
   }
 }
 
-window.addEventListener('DOMContentLoaded',boot);
+function initPlanner(){
+  const el=id=>document.getElementById(id);
+  const dialog=el('planner'),file=el('catalogFile'),status=el('catalogStatus');
+  const query=el('catalogQuery'),block=el('catalogBlock'),only=el('onlyPicks'),list=el('catalogRows');
+  const direct=new URLSearchParams(location.search).get('offline')==='1';
+  const key='offline-course-picks-v1';
+  let catalog=[],picks=new Map(),started=false,loadId=0;
+
+  function parseRows(data){
+    if(!Array.isArray(data?.rows)||data.total!==data.rows.length)throw Error('目录格式或总数不符');
+    const rows=new Map();
+    for(const row of data.rows){
+      const {course_id,name,block,block_name,course_codes=''}=row||{};
+      if(![course_id,name,block,block_name,course_codes].every(v=>typeof v==='string')||
+         !course_id.trim()||!name.trim()||!block.trim()||rows.has(course_id))throw Error('课程字段不完整或 ID 重复');
+      rows.set(course_id,{course_id,name,block,block_name,course_codes});
+    }
+    return rows;
+  }
+  const snapshot=()=>JSON.stringify({total:picks.size,rows:[...picks.values()]});
+  function save(){
+    try{
+      if(picks.size)localStorage.setItem(key,snapshot());
+      else localStorage.removeItem(key);
+      el('pickWarning').textContent='';
+    }catch{
+      el('pickWarning').textContent='本浏览器无法更新本地记录。请导出候选，刷新后可能恢复旧记录。';
+    }
+  }
+  function render(reset=false){
+    const rows=only.checked?[...picks.values()]:catalog;
+    if(reset){
+      const blocks=new Map(rows.map(x=>[x.block,x.block_name]));
+      block.replaceChildren(new Option('全部板块',''));
+      for(const [id,name] of blocks)block.add(new Option(name||id,id));
+      query.value='';
+    }
+    const term=query.value.trim().toLowerCase();
+    const results=rows.filter(x=>(!block.value||block.value===x.block)&&
+      [x.name,x.course_codes,x.course_id].some(s=>s.toLowerCase().includes(term)));
+    list.innerHTML=results.map(x=>'<label><input type="checkbox" '+(picks.has(x.course_id)?'checked':'')+
+      '><span>'+esc(x.name)+'<small>'+esc([x.block_name,x.course_codes,'ID '+x.course_id].filter(Boolean).join(' · '))+
+      '</small></span></label>').join('');
+    if(!results.length)list.textContent=rows.length?'没有匹配的课程':only.checked?'暂无候选':'请选择 preselect_catalog.json';
+    list.onchange=e=>{
+      const row=results[Array.prototype.indexOf.call(list.children,e.target.parentElement)];
+      if(e.target.checked)picks.set(row.course_id,row);
+      else picks.delete(row.course_id);
+      save();
+      if(only.checked)render();
+      else counts();
+    };
+    function counts(){
+      el('pickCount').textContent='显示 '+results.length+' 门 · 候选 '+picks.size+' 门';
+      el('clearPicks').disabled=el('exportPicks').disabled=!picks.size;
+    }
+    counts();
+  }
+  async function load(source){
+    const id=++loadId;
+    status.textContent='正在读取目录…';
+    try{
+      let data;
+      if(source)data=JSON.parse(await source.text());
+      else{
+        const r=await fetch('/api/local-catalog',{credentials:'omit',redirect:'error'});
+        if(!r.ok)throw Error();
+        data=await r.json();
+      }
+      if(id!==loadId)return;
+      catalog=[...parseRows(data).values()];
+      status.textContent='已载入 '+catalog.length+' 门课程';
+      only.checked=false;
+      render(true);
+    }catch{
+      if(id===loadId)status.textContent=source?'文件读取失败，请检查 JSON 目录格式':'未读取到本机目录，请选择文件';
+    }
+  }
+  function open(){
+    dialog.showModal();
+    if(started)return;
+    started=true;
+    try{
+      const saved=localStorage.getItem(key);
+      if(saved)picks=parseRows(JSON.parse(saved));
+    }catch{el('pickWarning').textContent='无法恢复本地候选，请检查浏览器存储。'}
+    only.checked=picks.size>0;
+    render(true);
+    if(!direct)load();
+  }
+  el('openPlanner').onclick=el('openPlannerMain').onclick=open;
+  el('closePlanner').onclick=()=>dialog.close();
+  el('pickCatalog').onclick=()=>file.click();
+  file.onchange=()=>{if(file.files.length)load(file.files[0]);file.value=''};
+  query.oninput=block.onchange=()=>{render();list.scrollTop=0};
+  only.onchange=()=>render(true);
+  el('clearPicks').onclick=()=>{
+    if(!confirm('清空本浏览器的全部离线候选？'))return;
+    picks.clear();save();only.checked=false;render(true);
+  };
+  el('exportPicks').onclick=()=>{
+    const a=document.createElement('a');
+    a.href=URL.createObjectURL(new Blob([snapshot()],{type:'application/json'}));
+    a.download='offline-candidates.json';a.click();
+    setTimeout(()=>URL.revokeObjectURL(a.href),1000);
+  };
+  if(direct){
+    el('loginSec').classList.add('hidden');
+    el('closePlanner').textContent='返回登录';
+    dialog.onclose=()=>location.replace(location.pathname);
+    open();
+  }else boot();
+}
+window.addEventListener('DOMContentLoaded',initPlanner);
 
 </script>
 
