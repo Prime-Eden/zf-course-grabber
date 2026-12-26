@@ -16,6 +16,7 @@
     }
     键 = "<xnm>|<xqm>|<板块码>"，rows 存**原始教学班行**（与 _fetch_block_rows 同构），
     ts 为采集时间，source 区分本机抓取（selection）、导入（import）和旧留档（legacy）。
+    query_version 区分查询口径；旧本机留档只供导出，用户明确导入的历史列表仍可浏览。
 
 并发：Flask 多线程访问，读写都持模块级锁；写盘用「临时文件 + 原子替换」。
 """
@@ -34,6 +35,8 @@ _cache = None          # 惰性加载：{key: entry}
 # 测试开关：置 True 时所有读写短路（单元测试用它隔离，避免测试间互相污染
 # 或被真实 course_cache.json 影响而出现假通过/假失败）
 DISABLED = False
+# 2 表示列表查询不再把板块码误传为 filter_list[0]。
+QUERY_VERSION = 2
 SAMPLE_SWITCH = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
                              'local', 'diagnostics', 'record')
 
@@ -184,7 +187,9 @@ def save_block(xnm, xqm, block, rows):
         return False
     with _lock:
         data = _load().copy()
-        data[_key(xnm, xqm, block)] = _entry(xnm, xqm, block, rows, time.time(), 'selection')
+        entry = _entry(xnm, xqm, block, rows, time.time(), 'selection')
+        entry['query_version'] = QUERY_VERSION
+        data[_key(xnm, xqm, block)] = entry
         try:
             _flush_locked(data)
         except (OSError, TypeError, ValueError):
@@ -206,13 +211,19 @@ def _offline_entry(entry):
     return snapshot
 
 
+def _readable(entry):
+    # import 是用户明确选择的历史数据，不代表已由新版查询验证完整性。
+    return (entry.get('source') == 'import'
+            or entry.get('query_version') == QUERY_VERSION)
+
+
 def get_block(xnm, xqm, block):
-    """取某板块的磁盘缓存，返回 (rows, entry) 或 (None, None)。"""
+    """旧查询留档只供导出；当前版本或用户主动导入返回 (rows, entry)。"""
     if DISABLED:
         return None, None
     with _lock:
         e = _load().get(_key(xnm, xqm, block))
-    if not e or not e.get('rows'):
+    if not e or not e.get('rows') or not _readable(e):
         return None, None
     e = _offline_entry(e)
     return e['rows'], e
@@ -227,7 +238,8 @@ def get_any_block(xnm, xqm):
         return None, []
     with _lock:
         items = [_offline_entry(e) for k, e in _load().items()
-                 if k.startswith('%s|%s|' % (xnm or '', xqm or ''))]
+                 if k.startswith('%s|%s|' % (xnm or '', xqm or ''))
+                 and _readable(e) and e.get('rows')]
     if not items:
         return None, []
     seen, out = set(), []
@@ -257,6 +269,8 @@ def status(xnm=None, xqm=None):
             'count': e.get('count'),
             'ts': e.get('ts'),
             'source': e['source'],
+            'query_version': e.get('query_version'),
+            'readable': _readable(e),
             'saved_at': time.strftime('%Y-%m-%d %H:%M', time.localtime(e.get('ts') or 0)),
         })
     out.sort(key=lambda x: x.get('ts') or 0, reverse=True)
@@ -306,13 +320,16 @@ def _import_entry(key, value):
         time.localtime(ts)  # 与 status 一致，拒绝非有限或超出可显示范围的时间
     except (OverflowError, OSError, ValueError):
         return None
-    return _entry(xnm, xqm, block, rows, ts, 'import')
+    entry = _entry(xnm, xqm, block, rows, ts, 'import')
+    if type(value.get('query_version')) is int and value['query_version'] > 0:
+        entry['query_version'] = value['query_version']
+    return entry
 
 
 def merge_dump(dump):
     """导入（合并）外部缓存：**同键取 ts 较新者**，避免旧数据覆盖新数据。
 
-    返回实际合并（新增/更新）的板块数。
+    同时间的旧查询留档可由用户明确导入启用。返回实际合并的板块数。
     """
     if not isinstance(dump, dict):
         return 0
@@ -324,8 +341,10 @@ def merge_dump(dump):
             if entry is None:
                 continue
             old = c.get(k)
-            if old and (old.get('ts') or 0) >= entry['ts']:
-                continue
+            if old:
+                old_ts = old.get('ts') or 0
+                if old_ts > entry['ts'] or (old_ts == entry['ts'] and _readable(old)):
+                    continue
             c[k] = entry
             n += 1
         if n:
