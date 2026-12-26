@@ -846,7 +846,7 @@ async function toggleClasses(cid,idx,planning=false){
 }catch(e){if(current())box.innerHTML='<div class="empty">查询异常：'+esc(e.message)+'</div>'}
 function renderChoices(cls){
   box.innerHTML='<div style="display:flex;flex-wrap:wrap;gap:6px;justify-content:space-between;align-items:center;margin-bottom:6px"><b>'+(planning?'课程列表班号 · 无实时余量':'班级详情')+'（'+cls.length+' 个）</b><span>'
-    +'<label title="仅本次加入生效，实际受调度及冷却影响">监控间隔 <select data-period><option value="">系统默认</option><option value="1">1 秒</option><option value="3">3 秒</option><option value="10">10 秒</option></select></label> '
+    +'<label title="随计划保存，实际受调度及冷却影响">监控间隔 <select data-period><option value="">系统默认</option><option value="1">1 秒</option><option value="3">3 秒</option><option value="10">10 秒</option></select></label> '
     +'<button class="btn-pri" data-ordered disabled>按勾选顺序加入</button> <button data-any>不限班</button> '
     +'<button data-collapse style="font-size:11px;padding:2px 8px">收起</button></span></div>'
     +cls.map(cl=>'<div class="course-item" style="padding:6px 0"><div><div style="font-size:12px;font-weight:500">'+esc(cl.extra&&cl.extra.jxb_mc?cl.extra.jxb_mc:'')+'</div>'
@@ -937,7 +937,7 @@ async function restorePlan(){
     const d=await refreshTasks();
     const plan=JSON.parse(localStorage.getItem(planKey(d)));
     if(!plan)throw Error('本浏览器没有该学期的计划');
-    if(!confirm('用本学期保存的计划替换当前队列？恢复不会启动监控，监控间隔将重置为系统默认。'))return;
+    if(!confirm('用本学期保存的计划替换当前队列？会恢复各门课的监控间隔，启动仍需手动确认。'))return;
     const result=await taskPost('tasks/restore',{...plan,generation:d.term.generation});
     if(!result.ok)throw Error(result.message);
     await refreshTasks();rerenderResults();logAdd(result.message);
@@ -956,7 +956,7 @@ async function refreshTasks(save=false){
     if(save){
       const {xnm,xqm}=d.term;
       const items=tasks.filter(t=>t.xnm===xnm&&t.xqm===xqm).map(t=>{
-        const base={course_id:t.course_id,course_name:t.course_name,kklxdm:t.kklxdm};
+        const base={course_id:t.course_id,course_name:t.course_name,kklxdm:t.kklxdm,interval:t.interval};
         if(t.choices.length)return {...base,mode:'ordered',choices:t.choices};
         return t.target_jxb_id?{...base,mode:'single',target_jxb_id:t.target_jxb_id}:{...base,mode:'any'};
       });
@@ -1035,7 +1035,7 @@ async function startMon(){
     }
     let d=await taskPost('monitor/start',plan);
     if(Number.isInteger(d.confirmation)){
-      if(!confirm('教务入口已开放，但无法识别阶段。请先在教务核实第'+phase+'阶段确已开放。确认后每门仅检查一次，有余量会提交。继续？'))return;
+      if(!confirm(d.message+'\n已核实当前是第'+phase+'阶段？确认后将持续监控本轮，有余量时自动提交。关窗或换轮后停止。'))return;
       d=await taskPost('monitor/start',{...plan,confirmation:d.confirmation});
     }
     if(!d.ok){if(d.error==='risk_not_accepted')riskAccepted=false;throw Error(d.message||'启动失败')}

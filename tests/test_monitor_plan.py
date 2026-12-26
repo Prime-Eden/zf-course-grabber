@@ -116,14 +116,16 @@ class MonitorPlanTests(unittest.TestCase):
             snapshot = client.get('/api/tasks').get_json()
             plan = dict(owner=snapshot['owner'], xnm='2026', xqm='3',
                         generation=snapshot['term']['generation'],
-                        items=[dict(course_id='C', mode='ordered', choices=['B', 'A'],
+                        items=[dict(course_id='C', mode='ordered', choices=['B', 'A'], interval=3,
                                     status='running', risk_accepted=True, kklxdm='10')])
             for change in (dict(owner='other'), dict(xqm='12'), dict(generation=0),
                            dict(items=[dict(course_id='C', mode='ordered', choices=[])]),
+                           dict(items=[dict(course_id='C', mode='any', interval=-1)]),
                            dict(items=[dict(course_id='C')])):
                 self.assertFalse(client.post('/api/tasks/restore', json={**plan, **change}).get_json()['ok'])
             self.assertTrue(client.post('/api/tasks/restore', json=plan).get_json()['ok'])
             self.assertEqual(self.m.tasks['C'].choices, ('B', 'A'))
+            self.assertEqual(self.m.tasks['C'].interval, 3)
             self.assertEqual(self.m.tasks['C'].status, courses.TaskStatus.IDLE)
             self.assertFalse(self.m.risk_accepted)
             self.assertFalse(self.m._threads)
@@ -154,3 +156,48 @@ class MonitorPlanTests(unittest.TestCase):
         self.assertFalse(self.start(confirmation=gen))
         self.assertTrue(self.poll()['grabbed'])
         self.session._req.assert_called_once()
+
+    def test_confirmed_round_continues_after_full_class_and_entry_refresh(self):
+        self.refresh('第2轮', '2')
+        self.assertFalse(self.start())
+        self.assertTrue(self.start(confirmation=self.m._phase_prompt[3]))
+        run = self.m._stop_events['C']
+        classes = self.m._fetch_class_list.return_value['classes']
+        for row in classes:
+            row['remaining'] = 0
+
+        def wait(_):
+            if self.m.tasks['C'].attempt_count == 1:
+                self.refresh('第2轮', '2')
+                classes[2]['remaining'] = 1
+            return run.is_set() or self.m.tasks['C'].attempt_count >= 2
+
+        run.wait = wait
+        self.m._watch_loop('C', run)
+        self.assertEqual(self.m.tasks['C'].attempt_count, 2)
+        self.session._req.assert_called_once()
+        self.assertEqual(self.session._req.call_args.kwargs['data']['jxb_ids'], 'B')
+
+    def test_confirmation_ends_on_round_closure_or_change(self):
+        for label, number, opened in [('第2轮','2',False), ('第3轮','3',True), ('第一阶段','2',True)]:
+            with self.subTest(label=label):
+                self.refresh('第2轮', '2')
+                self.assertFalse(self.start())
+                self.assertTrue(self.start(confirmation=self.m._phase_prompt[3]))
+                run = self.m._stop_events['C']
+                self.refresh(label, number, opened)
+                self.assertTrue(run.is_set())
+                self.assertIn('C', self.m.tasks)
+        self.session._req.assert_not_called()
+
+    def test_unknown_closed_round_waits_then_requires_confirmation(self):
+        self.refresh('第2轮', '2', opened=False)
+        self.assertTrue(self.start())
+        self.poll()
+        self.refresh('第2轮', '2', opened=False)
+        self.assertFalse(self.m._stop_events['C'].is_set())
+        self.refresh('第2轮', '2')
+        self.assertTrue(self.m._stop_events['C'].is_set())
+        self.m._fetch_class_list.assert_not_called()
+        self.assertFalse(self.start())
+        self.assertIsNotNone(self.m._phase_prompt)

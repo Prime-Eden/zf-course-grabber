@@ -1227,7 +1227,7 @@ class CourseManager:
     @staticmethod
     def _round(context):
         fields = context['fields']
-        return (fields.get('rwlx'), fields.get('xklc'), fields.get('xklcmc'))
+        return tuple(fields.get(k) for k in ('rwlx', 'xklc', 'xklcmc', 'xkkssj', 'xkjssj'))
 
     def _eligible(self, cid, run, context):
         task = self.tasks.get(cid)
@@ -1238,7 +1238,7 @@ class CourseManager:
                 or context['term'] != self._selection_key(task.xnm, task.xqm, '')[:2]):
             return False
         if run.confirmation is not None:
-            return context['generation'] == run.confirmation and context['phase'] is None
+            return (context['phase'] is None and run.confirmation == self._block_scope(context))
         return (context['phase'] == run.phase and
                 run.active_round in (None, self._round(context)))
 
@@ -1251,9 +1251,13 @@ class CourseManager:
             if (not context or not context['term'] or context['phase_error']
                     or not self.risk_accepted or run.user != getattr(self.session, 'username', None)
                     or (run.active_round and not self._eligible(cid, run, context))
-                    or not context['phase']):
+                    or (context['open'] and not context['phase'] and run.confirmation is None)):
                 self.stop_task(cid)
-                self.tasks[cid].last_message = '入口变化或刷新失败，请重新确认阶段并启动'
+                reason = ('本轮已开放，阶段不明，请点击启动并确认本轮'
+                          if context and context['open'] and not context['phase'] and not run.active_round
+                          else '入口变化或刷新失败，请重新确认阶段并启动')
+                self.tasks[cid].last_message = reason
+                self.tasks[cid].add_log(reason)
             elif self._eligible(cid, run, context):
                 run.active_round = self._round(context)
 
@@ -1291,14 +1295,16 @@ class CourseManager:
                     or not self._context_current(context) or context['phase_error']
                     or not 0 <= self._now() - context['started'] < SELECTION_REFRESH_INTERVAL):
                 return False, '启动已取消或入口证据不足，请刷新并核对学期'
-            if not context['phase']:
+            if context['open'] and not context['phase']:
                 if not self._context_current(context, write=True):
-                    return False, '阶段无法识别，请在目标阶段实际开放后启动'
+                    return False, '缺少开放或轮次信息，请刷新入口'
                 if confirmation is None:
                     self._phase_prompt = (user, phase, context['generation'], generation, tasks)
-                    return False, '无法识别阶段，请核对教务实际开放情况'
+                    return False, '无法识别阶段，请核对教务实际开放情况' + self._round_description(context['fields'])
                 if confirmation != context['generation']:
                     return False, '入口已变化，请重新启动'
+                # 弹窗令牌只消费一次。启动后按轮次、开放时段和板块身份核对每次刷新。
+                confirmation = self._block_scope(context)
             count = sum(bool(self._start_run(cid, MonitorRun(user, phase, confirmation))) for cid, task in tasks
                         if self.tasks.get(cid) is task and task.status != TaskStatus.SUCCESS)
             return (True, f'已启动 {count} 个任务') if count else (False, '本学期没有可启动的任务')
@@ -1401,9 +1407,6 @@ class CourseManager:
                         return
                     task.last_message = str(e)[:120]
                     task.add_log(f"异常：{task.last_message}")
-                    if stop_event.confirmation is not None:
-                        self.stop_task(course_id)
-                        return
                 continue
 
             with self._task_lock:
@@ -1411,14 +1414,13 @@ class CourseManager:
                     return
                 if not result.get('read_error'):
                     delay = self._next_poll_delay(task, stop_event)
-                if result.get('context_changed') and stop_event.confirmation is None:
+                if result.get('context_changed'):
                     continue
                 task.attempt_count += 1
                 task.last_checked_at = self._now()
                 task.last_result = result.get("summary", "")
                 delay = max(delay, min(self._cooldown_until - time.perf_counter(), threading.TIMEOUT_MAX))
-                if (result.get('stop_monitor') or result.get('outcome_unknown')
-                        or (stop_event.confirmation is not None and not result.get('grabbed'))):
+                if result.get('stop_monitor') or result.get('outcome_unknown'):
                     self.stop_task(course_id)
                     task.last_message = task.last_result
                     task.add_log(task.last_message)

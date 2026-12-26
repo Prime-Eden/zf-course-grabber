@@ -390,6 +390,13 @@ def _plan_item(data):
     item = {k: data.get(k, '') for k in ('course_id', 'course_name', 'kklxdm', 'target_jxb_id')}
     if not all(isinstance(v, str) and v == v.strip() for v in item.values()) or not item['course_id']:
         raise ValueError('请核对课程和班级编号')
+    try:
+        interval = float(data.get('interval', MONITOR_MIN_INTERVAL))
+    except (TypeError, ValueError, OverflowError):
+        raise ValueError('监控间隔无效') from None
+    if isinstance(data.get('interval'), bool) or not MONITOR_MIN_INTERVAL <= interval <= threading.TIMEOUT_MAX:
+        raise ValueError(f'监控间隔至少 {MONITOR_MIN_INTERVAL:g} 秒')
+    item['interval'] = interval
     mode = data.get('mode', 'single' if item['target_jxb_id'] else None)
     if mode == 'ordered' and not item['target_jxb_id']:
         choices = data.get('choices')
@@ -427,11 +434,8 @@ def api_task_add():
     d = request.json
     try:
         item = _plan_item(d)
-        interval = float(d.get('interval', MONITOR_MIN_INTERVAL))
-        if not MONITOR_MIN_INTERVAL <= interval <= threading.TIMEOUT_MAX:
-            raise ValueError(f'监控间隔至少 {MONITOR_MIN_INTERVAL:g} 秒')
         context = _selection_context(cm, d)
-        ok, msg = cm.add_course(**item, interval=interval, xnm=context['term'][0], xqm=context['term'][1])
+        ok, msg = cm.add_course(**item, xnm=context['term'][0], xqm=context['term'][1])
     except (ValueError, TypeError, OverflowError) as exc:
         return jsonify(ok=False, message=str(exc))
     return jsonify(ok=ok, message=msg)
