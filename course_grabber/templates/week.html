@@ -19,6 +19,11 @@
 .week-grid :is(.event,.slot):active{filter:brightness(.94)}
 .week-note{color:var(--text-2);font:12px/1.6 var(--font);padding-top:10px}
 .week-note button{margin:3px;max-width:100%;overflow-wrap:anywhere}
+.week-grid .class-preview{z-index:3;pointer-events:none;border:2px dashed var(--brand);border-radius:5px;background:color-mix(in srgb,var(--brand) 12%,transparent);min-width:0}
+.week-preview-status{display:block;color:var(--brand);font:12px/1.6 var(--font);padding-top:8px;overflow-wrap:anywhere}
+.week-preview-status:empty{display:none}
+@keyframes week-preview-in{from{opacity:0;transform:scale(.96)}to{opacity:1;transform:scale(1)}}
+@media(prefers-reduced-motion:no-preference){.week-grid .class-preview{animation:week-preview-in .18s ease-out}}
 @media(hover:hover) and (pointer:fine){
   .week-grid .slot:hover{border-color:var(--brand);background:var(--brand-soft)}
   .week-grid .slot:hover:before{content:'+';color:var(--brand)}
@@ -43,6 +48,61 @@
 </style>
 <script>
 const heldSlots=new Set();
+let classPreview=null;
+function clearClassPreview(){
+  classPreview=null;
+  const table=document.getElementById('xkMiniTable');
+  if(!table)return;
+  table.querySelectorAll('.class-preview').forEach(node=>node.remove());
+  const status=table.querySelector('[data-preview-status]');
+  if(status)status.textContent='';
+}
+function previewClass(time,name){
+  clearClassPreview();
+  classPreview={time,name};
+  const times=xkParseTime(time);
+  const slots=new Set();
+  let unknown=!times.length;
+  times.forEach(t=>{
+    if(t.day<1||t.day>7||t.period_start<1||t.period_end>12||t.period_end<t.period_start){unknown=true;return}
+    for(let p=t.period_start;p<=t.period_end;p++)slots.add(slotKey(t.day,p));
+  });
+  let overlap=false;
+  if(xkLoaded)xkEvents.forEach(course=>course.times.forEach(t=>{
+    for(let p=Math.max(1,t.period_start);p<=Math.min(12,t.period_end);p++){
+      if(slots.has(slotKey(t.day,p)))overlap=true;
+    }
+  }));
+  const messages=[];
+  if(unknown)messages.push('时间未知或部分节次超出课表，请核对原始时间');
+  if(!xkLoaded)messages.push('课表尚未同步，无法判断已选课程重叠');
+  else if(overlap)messages.push('与已选课程节次重叠，需核对周次');
+  else if(slots.size)messages.push('未发现已选课程节次重叠');
+  if([...slots].some(key=>heldSlots.has(key)))messages.push('与预留时段重叠');
+  const message=(name?String(name)+'：':'')+messages.join('；');
+  const table=document.getElementById('xkMiniTable');
+  const grid=table&&table.querySelector('.week-grid');
+  if(grid){
+    slots.forEach(key=>{
+      const [day,period]=key.split('-').map(Number);
+      const mark=document.createElement('div');
+      mark.className='class-preview';
+      mark.setAttribute('aria-hidden','true');
+      mark.style.gridArea=(period+1)+'/'+(day+1);
+      grid.appendChild(mark);
+    });
+    let status=table.querySelector('[data-preview-status]');
+    if(!status){
+      status=document.createElement('div');
+      status.className='week-preview-status';
+      status.dataset.previewStatus='';
+      status.setAttribute('role','status');
+      table.appendChild(status);
+    }
+    status.textContent=message;
+  }
+  return message;
+}
 function slotKey(day,period){return day+'-'+period}
 function reservedConflict(time){
   return xkParseTime(time).some(t=>{
@@ -69,6 +129,7 @@ function updateSlots(){
   table.querySelector('[data-clear]').disabled=!heldSlots.size;
   table.querySelector('[data-count]').textContent='预留 '+heldSlots.size+' 节';
   refreshConflicts();
+  if(classPreview)previewClass(classPreview.time,classPreview.name);
 }
 function renderXkMini(){
   if(!xkLoaded)return;
