@@ -324,26 +324,84 @@ input[type=checkbox],input[type=radio]{accent-color:var(--brand)}
   <symbol id="ui-list" viewBox="0 0 24 24"><path d="M6 4h12v17l-6-4-6 4z"/></symbol>
   <symbol id="ui-lock" viewBox="0 0 24 24"><path d="M5 10h14v11H5zM8 10V7a4 4 0 1 1 8 0v3M12 14v3"/></symbol>
   <symbol id="ui-start" viewBox="0 0 24 24"><path d="M6 4v16l13-8z"/></symbol>
+  <symbol id="ui-rail" viewBox="0 0 24 24"><path d="M5 3h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2M9 3v18"/></symbol>
+  <symbol id="ui-bolt" viewBox="0 0 24 24"><path d="M14 2 4 14h7l-1 8 10-12h-7z"/></symbol>
+  <symbol id="ui-arrow" viewBox="0 0 24 24"><path d="M5 12h14m-5-5 5 5-5 5"/></symbol>
+  <symbol id="ui-layers" viewBox="0 0 24 24"><path d="m12 3 10 5-10 5L2 8z M2 12l10 5 10-5M2 16l10 5 10-5"/></symbol>
+  <symbol id="ui-pointer" viewBox="0 0 24 24"><path d="M4 4l6 16 2-7 7-2Z M13 13l7 7"/></symbol>
   <symbol id="ui-stop" viewBox="0 0 24 24"><path d="M5 5h14v14H5z"/></symbol>
 </svg>
 
 <div class="topnav" id="topnav" style="display:none">
 
+<aside class="rail" id="rail">
 <strong class="wordmark"><svg width="28" height="24" viewBox="0 0 28 24" aria-hidden="true"><path fill="currentColor" d="M0 22 5 3l11-2-5 18z"/><path fill="currentColor" opacity=".7" d="M12 19 17 5l11-3-5 15z"/></svg>课序</strong>
+<span class="rail-label">教务空间</span>
 <nav class="tabs" aria-label="主导航">
-  <button class="tab" data-page="xk" draggable="true" onclick="navTo('xk')"><svg class="ui-icon" aria-hidden="true"><use href="#ui-grid"/></svg>工作台</button>
-  <button class="tab" data-page="kbcx" draggable="true" onclick="navTo('kbcx')"><svg class="ui-icon" aria-hidden="true"><use href="#ui-calendar"/></svg>我的课表</button>
-  <button class="tab" data-page="cj" draggable="true" onclick="navTo('cj')"><svg class="ui-icon" aria-hidden="true"><use href="#ui-score"/></svg>成绩</button>
-  <button class="tab" data-page="ks" draggable="true" onclick="navTo('ks')"><svg class="ui-icon" aria-hidden="true"><use href="#ui-exam"/></svg>考试</button>
+  <button class="tab" aria-label="工作台" data-page="xk" draggable="true" onclick="navTo('xk')"><svg class="ui-icon" aria-hidden="true"><use href="#ui-grid"/></svg><span>工作台</span></button>
+  <button class="tab" aria-label="我的课表" data-page="kbcx" draggable="true" onclick="navTo('kbcx')"><svg class="ui-icon" aria-hidden="true"><use href="#ui-calendar"/></svg><span>我的课表</span></button>
+  <button class="tab" aria-label="成绩查询" data-page="cj" draggable="true" onclick="navTo('cj')"><svg class="ui-icon" aria-hidden="true"><use href="#ui-score"/></svg><span>成绩查询</span></button>
+  <button class="tab" aria-label="考试安排" data-page="ks" draggable="true" onclick="navTo('ks')"><svg class="ui-icon" aria-hidden="true"><use href="#ui-exam"/></svg><span>考试安排</span></button>
 </nav>
+
+<div class="rail-tools">
+  <span class="rail-label">工具</span>
+  <button aria-label="离线挑课" onclick="document.getElementById('openPlanner').click()"><svg class="ui-icon" aria-hidden="true"><use href="#ui-list"/></svg><span>离线挑课</span></button>
+  <button aria-label="显示设置" onclick="document.getElementById('displayOptions').showModal()"><svg class="ui-icon" aria-hidden="true"><use href="#ui-tune"/></svg><span>显示设置</span></button>
+</div>
+<div class="rail-spacer"></div>
+<section class="rail-stats" aria-label="计划进度">
+  <span>计划进度</span>
+  <strong id="planRatio">—</strong>
+  <div class="plan-track"><div id="planProgress"></div></div>
+  <small id="planCaption">同步任务中…</small>
+  <svg viewBox="0 0 180 80" preserveAspectRatio="none" aria-hidden="true">
+    {% for i in range(16) %}<path d="M-20 {{74-i*3}} C60 {{ -30+i*5 }} 88 {{140-i*3}} 210 {{ -22+i*3 }}"/>{% endfor %}
+  </svg>
+</section>
+  <button aria-label="退出登录" onclick="doLogout()"><svg class="ui-icon" aria-hidden="true"><use href="#ui-exit"/></svg><span>退出登录</span></button>
+</aside>
+<div class="toolbar">
+<button id="foldRail" aria-label="收起侧栏" aria-expanded="true" aria-controls="rail" onclick="foldRail()"><svg class="ui-icon" aria-hidden="true"><use href="#ui-rail"/></svg></button>
+<h1 id="pageHeading">工作台</h1>
+<div class="views" aria-label="工作区视图" role="group">
+  <button data-view="overview" aria-pressed="true"><svg class="ui-icon" aria-hidden="true"><use href="#ui-grid"/></svg>总览</button>
+  <button data-view="arrange" aria-pressed="false"><svg class="ui-icon" aria-hidden="true"><use href="#ui-layers"/></svg>排课</button>
+  <button data-view="monitor" aria-pressed="false"><svg class="ui-icon" aria-hidden="true"><use href="#ui-pulse"/></svg>监控</button>
+</div>
 <div class="nav-actions">
-  <span id="syncTime" role="status"></span>
+  <button class="cmd-key" onclick="openCommands()" title="快速操作 (Ctrl + K)" aria-label="快速操作"><svg class="ui-icon" aria-hidden="true"><use href="#ui-search"/></svg><span>快速操作</span><kbd>Ctrl K</kbd></button>
   <button class="theme-switch" title="切换深浅主题" aria-label="切换深浅主题" onclick="changeTheme()"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><circle cx="12" cy="12" r="9"/><path fill="currentColor" d="M12 3a9 9 0 0 1 0 18Z"/></svg></button>
   <button class="focus-launch" onclick="openFocus()"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M3 9V3h6m6 0h6v6m0 6v6h-6m-6 0H3v-6"/><circle cx="12" cy="12" r="4"/></svg>Focus</button>
-  <button onclick="doLogout()"><svg class="ui-icon" aria-hidden="true"><use href="#ui-exit"/></svg>退出</button>
-</div>
+
 </div>
 
+<button class="exit-mobile" aria-label="退出登录" onclick="doLogout()"><svg class="ui-icon" aria-hidden="true"><use href="#ui-exit"/></svg></button>
+</div>
+</div>
+<dialog id="displayOptions">
+  <form method="dialog">
+    <div class="panel-h">工作台显示设置<button class="push">完成</button></div>
+    <fieldset><legend>任务信息</legend>
+      <label><input type="checkbox" value="attempts" checked> 尝试次数</label>
+      <label><input type="checkbox" value="interval"> 设定间隔</label>
+      <label><input type="checkbox" value="checked"> 上次检查</label>
+      <label><input type="checkbox" value="choices" checked> 目标班级</label>
+      <label><input type="checkbox" value="term"> 任务学期</label>
+    </fieldset>
+    <fieldset><legend>辅助信息</legend>
+      <label><input type="checkbox" value="activity" checked> 操作动态</label>
+      <label><input type="checkbox" value="round"> 教务轮次参数</label>
+    </fieldset>
+    <p>在选班时设置监控间隔。恢复计划后，间隔会重置为默认值。</p>
+    <p>显示偏好自动保存在此浏览器。</p>
+  </form>
+</dialog>
+<dialog id="commands" aria-label="快速操作">
+  <label><svg class="ui-icon" aria-hidden="true"><use href="#ui-search"/></svg><input type="search" aria-label="查找操作" placeholder="查找页面或操作" autofocus><kbd>Esc</kbd></label>
+  <div class="commands-list"></div>
+  <footer>↑ ↓ 选择　 Enter 执行　 Esc 关闭</footer>
+</dialog>
 <section id="loginSec" class="login-card" aria-labelledby="loginTitle">
   <div class="login-brand"><strong class="wordmark"><svg width="28" height="24" viewBox="0 0 28 24" aria-hidden="true"><path fill="currentColor" d="M0 22 5 3l11-2-5 18z"/><path fill="currentColor" opacity=".7" d="M12 19 17 5l11-3-5 15z"/></svg>课序</strong><button class="theme-switch" title="切换深浅主题" aria-label="切换深浅主题" onclick="changeTheme()"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><circle cx="12" cy="12" r="9"/><path fill="currentColor" d="M12 3a9 9 0 0 1 0 18Z"/></svg></button></div>
   <h2 id="loginTitle">登录教务系统</h2>
@@ -385,8 +443,14 @@ input[type=checkbox],input[type=radio]{accent-color:var(--brand)}
 </dialog>
 
 <div class="wrap hidden" id="mainWrap">
+<footer class="statusbar">
+  <span id="workspaceState">正在同步任务…</span>
+  <span class="course-tally"></span>
+  <span class="push" id="syncTime"></span>
+  <button onclick="openCommands()"><svg class="ui-icon" aria-hidden="true"><use href="#ui-bolt"/></svg>快速操作</button>
+</footer>
 
-<div id="page-xk">
+<div id="page-xk" data-view="overview">
 <div class="health-strip hidden" id="healthStrip"></div>
 <nav class="jump" aria-label="快速定位"><a href="#xkSchedulePanel">周课表</a><a href="#taskPanel">任务</a><a href="#catalogPanel">课程库</a><a href="#activity">动态</a></nav>
 <div class="dual">
@@ -402,24 +466,7 @@ input[type=checkbox],input[type=radio]{accent-color:var(--brand)}
     <button class="danger" id="stopBtn" onclick="stopMon()" disabled><svg class="ui-icon" aria-hidden="true"><use href="#ui-stop"/></svg>全部停止</button>
   </div>
 </section>
-<dialog id="displayOptions">
-  <form method="dialog">
-    <div class="panel-h">工作台显示设置<button class="push">完成</button></div>
-    <fieldset><legend>任务信息</legend>
-      <label><input type="checkbox" value="attempts" checked> 尝试次数</label>
-      <label><input type="checkbox" value="interval"> 设定间隔</label>
-      <label><input type="checkbox" value="checked"> 上次检查</label>
-      <label><input type="checkbox" value="choices" checked> 目标班级</label>
-      <label><input type="checkbox" value="term"> 任务学期</label>
-    </fieldset>
-    <fieldset><legend>辅助信息</legend>
-      <label><input type="checkbox" value="activity" checked> 操作动态</label>
-      <label><input type="checkbox" value="round"> 教务轮次参数</label>
-    </fieldset>
-    <p>在选班时设置监控间隔。恢复计划后，间隔会重置为默认值。</p>
-    <p>显示偏好自动保存在此浏览器。</p>
-  </form>
-</dialog>
+
 <section class="panel" id="catalogPanel">
 <div class="panel-h"><svg class="ui-icon" aria-hidden="true"><use href="#ui-books"/></svg>课程库 <span id="catLabel" class="sub">全部课程</span>
 <button class="push" id="openPlannerMain"><svg class="ui-icon" aria-hidden="true"><use href="#ui-list"/></svg>离线挑课</button>
@@ -701,7 +748,105 @@ async function doLogin(){
 
 async function showMain(){document.getElementById('loginSec').classList.add('hidden');document.getElementById('mainWrap').classList.remove('hidden');document.getElementById('topnav').style.display='flex';await loadCategories();navTo('xk');startPoll();if(!xkLoaded){syncXkSchedule()}}
 
-function navTo(page){activePage=page;document.querySelectorAll('.topnav .tab').forEach(t=>t.classList.toggle('act',t.dataset.page===page));document.querySelectorAll('[id^="page-"]').forEach(p=>p.classList.add('hidden'));const el=document.getElementById('page-'+page);if(el)el.classList.remove('hidden');if(page==='xk')doSearch();if(page==='kbcx')loadSchedule();if(page==='ks')loadExams();if(page==='cj')loadScores()}
+const workspace=document.getElementById('page-xk');
+const viewButtons=document.querySelectorAll('.views button');
+function setView(view){
+  clearClassPreview();
+  if(xkCollapsed)toggleXkPanel();
+  workspace.dataset.view=view;
+  for(const button of viewButtons)button.setAttribute('aria-pressed',String(button.dataset.view===view));
+  window.scrollTo({top:0});
+}
+for(const button of viewButtons)button.onclick=()=>setView(button.dataset.view);
+
+function foldRail(){
+  const compact=document.body.classList.toggle('compact-rail');
+  const button=document.getElementById('foldRail');
+  button.setAttribute('aria-expanded',String(!compact));
+  button.setAttribute('aria-label',compact?'展开侧栏':'收起侧栏');
+}
+
+function renderWorkspaceStatus(){
+  const count=tasks.length;
+  const completed=tasks.filter(task=>task.status==='success').length;
+  const active=tasks.filter(task=>task.status==='running').length;
+  document.getElementById('planRatio').textContent=completed+' / '+count;
+  document.getElementById('planProgress').style.transform='scaleX('+(count?completed/count:0)+')';
+  document.getElementById('planCaption').textContent=count?'已选上 '+completed+' 门 · 监控 '+active+' 门':'尚未添加课程';
+  const status=document.getElementById('workspaceState');
+  status.dataset.state=syncFailed?'error':monitoring?'running':'idle';
+  status.textContent=syncFailed?'同步失败 · 显示上次状态':starting?'启动中…':monitoring?'监控中 · '+active+' 门':'监控未启动';
+}
+
+const commands=document.getElementById('commands');
+const commandSearch=commands.querySelector('input');
+const commandList=commands.querySelector('.commands-list');
+const shortcuts=[
+  ['搜索课程','search',()=>{
+    if(activePage!=='xk')navTo('xk');
+    if(workspace.dataset.view==='monitor')setView('arrange');
+    const search=document.getElementById('searchKw');
+    search.focus();
+    search.select();
+  }],
+  ['离线挑课','list',()=>document.getElementById('openPlanner').click()],
+  ['进入 Focus','pulse',()=>openFocus()],
+  ...Array.from(viewButtons,b=>['工作台 · '+b.textContent,'grid',()=>{
+    if(activePage!=='xk')navTo('xk');
+    setView(b.dataset.view);
+  }]),
+  ['我的课表','calendar',()=>navTo('kbcx')],
+  ['成绩查询','score',()=>navTo('cj')],
+  ['考试安排','exam',()=>navTo('ks')],
+  ['显示设置','tune',()=>document.getElementById('displayOptions').showModal()],
+  ['切换深浅主题','layers',changeTheme]
+];
+function showCommands(){
+  const keyword=commandSearch.value.trim().toLowerCase();
+  commandList.replaceChildren();
+  for(const [name,icon,run] of shortcuts){
+    if(!name.toLowerCase().includes(keyword))continue;
+    const action=document.createElement('button');
+    action.innerHTML='<svg class="ui-icon" aria-hidden="true"><use href="#ui-'+icon+'"/></svg>'+esc(name);
+    action.onclick=()=>{commands.close();run()};
+    commandList.append(action);
+  }
+  if(!commandList.childElementCount)commandList.textContent='没有匹配的操作';
+}
+function openCommands(){
+  commandSearch.value='';
+  showCommands();
+  commands.showModal();
+}
+commandSearch.oninput=showCommands;
+commands.onkeydown=event=>{
+  if(event.isComposing)return;
+  if(event.key==='Enter'&&event.target===commandSearch){
+    event.preventDefault();
+    commandList.firstElementChild?.click();
+    return;
+  }
+  if(!['ArrowUp','ArrowDown'].includes(event.key))return;
+  event.preventDefault();
+  const down=event.key==='ArrowDown';
+  const buttons=[commandSearch,...commandList.children];
+  const index=buttons.indexOf(document.activeElement);
+  buttons[(index+(down?1:-1)+buttons.length)%buttons.length].focus();
+};
+document.addEventListener('keydown',event=>{
+  if(!loggedIn||event.isComposing||event.repeat||document.querySelector('dialog[open]'))return;
+  if((event.ctrlKey||event.metaKey)&&event.key.toLowerCase()==='k'){
+    event.preventDefault();
+    openCommands();
+  }
+});
+
+function navTo(page,load=true){
+  const tab=document.querySelector('.tabs [data-page="'+page+'"]');
+  document.getElementById('pageHeading').textContent=tab.getAttribute('aria-label');
+  document.querySelector('.views').hidden=page!=='xk';
+  clearClassPreview();
+  activePage=page;document.querySelectorAll('.topnav .tab').forEach(t=>t.classList.toggle('act',t.dataset.page===page));document.querySelectorAll('[id^="page-"]').forEach(p=>p.classList.add('hidden'));const el=document.getElementById('page-'+page);if(el)el.classList.remove('hidden');if(page==='xk'&&load)doSearch();if(page==='kbcx')loadSchedule();if(page==='ks')loadExams();if(page==='cj')loadScores()}
 
 async function doLogout(){try{await fetch('/api/logout',{method:'POST'})}catch(e){}location.reload()}
 
@@ -741,7 +886,9 @@ let pageCache={};   // {板块|每页数|页号[|关键词]: 搜索结果} 翻�
 function pageKey(page){return selectionTermKey+'|'+activeKklxdm+'|'+searchPageSize+'|'+page}
 
 async function doSearch(page,refresh,picks){const sequence=++searchSequence;searchPage=page||1;const kw=document.getElementById('searchKw').value.trim();const c=document.getElementById('searchRes');
+  document.querySelector('.course-tally').textContent='';
   document.getElementById('catLabel').textContent=picks?'离线候选':categories.find(t=>t.kklxdm===activeKklxdm)?.name||'全部课程';
+  clearClassPreview();
   lastSearchData=null;
   c.innerHTML='<div class="empty">查询中…</div>';try{
   // page_size:0 => 后端一次返回**全部**课程；此后翻页走本地切片（goPage），零请求。
@@ -793,13 +940,14 @@ function filteredCourses(){
   return (d.courses||[]).filter(function(x){return !g||x.group===g});
 }
 
-function renderResults(d){lastSearchData=d;const c=document.getElementById('searchRes');
+function renderResults(d){clearClassPreview();lastSearchData=d;const c=document.getElementById('searchRes');
   const all=filteredCourses();const rawTotal=d.raw_total||0;
   // 本地切页：后端一次返回全部（page_size=0），这里按 searchPage 切片 → 翻页零请求
   const ps=searchPageSize||10;const pages=Math.max(1,Math.ceil(all.length/ps));
   if(searchPage>pages)searchPage=pages;
   const start=(searchPage-1)*ps;const courses=all.slice(start,start+ps);
   d.page=searchPage;d.pages=pages;d.total=all.length;
+  document.querySelector('.course-tally').textContent='课程库 · '+all.length+' 门';
   const notice=d.unmatched?'<div class="c-meta">候选核对 · '+termLabel(d.term)+
     (d.unmatched.length?' · 未匹配，已跳过：'+esc(d.unmatched.join('、')):'')+'</div>':'';
   if(!all.length){const g=(document.getElementById('fltGroup')||{}).value;c.innerHTML=notice+'<div class="empty">'+(g?'该课程组在当前板块下暂无课程（可切换板块或清空筛选）':'暂无课程数据（选课期未开放或该板块无课程）')+'</div>';return}
@@ -844,6 +992,7 @@ let classSequence=0;
 
 async function toggleClasses(cid,idx,planning=false){
   const box=document.getElementById('cls-'+idx);if(!box)return;
+  clearClassPreview();
   const request=++classSequence;
   const trigger=box.parentElement.querySelector(planning?'[data-plan-index]':'[data-view-index]');
   const closing=trigger.getAttribute('aria-expanded')==='true';
@@ -913,6 +1062,13 @@ function renderChoices(cls){
   ordered.onclick=()=>add({mode:'ordered',choices:order.slice()});
   boxes.forEach((input,i)=>{
     const id=cls[i].jxb_id;
+    const row=input.closest('.course-item');
+    const preview=()=>previewClass(cls[i].time,co.name||cid);
+    const endPreview=clearClassPreview;
+    row.onmouseenter=preview;
+    row.onmouseleave=endPreview;
+    row.onfocusin=preview;
+    row.onfocusout=e=>{if(!row.contains(e.relatedTarget))endPreview()};
     const single=input.closest('.c-actions').querySelector('[data-single]');
     input.disabled=single.disabled=!id;
     single.onclick=()=>add({mode:'single',target_jxb_id:id});
@@ -1119,6 +1275,7 @@ async function stopMon(){
 }
 
 function updateMonUI(){
+  renderWorkspaceStatus();
   document.getElementById('taskPanel').classList.toggle('sync-failed',syncFailed);
   document.getElementById('startBtn').disabled=starting||syncFailed||monitoring||!tasks.length||!document.getElementById('targetPhase').value;
   document.getElementById('stopBtn').disabled=!monitoring;
@@ -1364,6 +1521,8 @@ function initPlanner(){
   el('planPicks').onclick=()=>{
     if(!loggedIn||!picks.size)return;
     dialog.close();
+    if(activePage!=='xk')navTo('xk',false);
+    setView('arrange');
     el('searchKw').value=el('fltGroup').value='';
     const blocks=new Set([...picks.values()].map(x=>x.block));
     activeKklxdm=blocks.size===1?[...blocks][0]:'';

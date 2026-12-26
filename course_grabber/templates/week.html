@@ -20,7 +20,8 @@
 .week-note{color:var(--text-2);font:12px/1.6 var(--font);padding-top:10px}
 .week-note button{margin:3px;max-width:100%;overflow-wrap:anywhere}
 .week-grid .class-preview{z-index:3;pointer-events:none;border:2px dashed var(--brand);border-radius:5px;background:color-mix(in srgb,var(--brand) 12%,transparent);min-width:0}
-.week-preview-status{display:block;color:var(--brand);font:12px/1.6 var(--font);padding-top:8px;overflow-wrap:anywhere}
+.week-note:not(:has(button)):has(~ .week-preview-status:not(:empty)){display:none}
+.week-preview-status{display:block;color:var(--brand);font:12px/1.6 var(--font);padding-top:10px;overflow-wrap:anywhere}
 .week-preview-status:empty{display:none}
 @keyframes week-preview-in{from{opacity:0;transform:scale(.96)}to{opacity:1;transform:scale(1)}}
 @media(prefers-reduced-motion:no-preference){.week-grid .class-preview{animation:week-preview-in .18s ease-out}}
