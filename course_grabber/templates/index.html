@@ -8,11 +8,22 @@
 
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 
-<title>教学管理信息服务平台</title>
+<title>课序 · 选课助手</title>
+<script>
+function setTheme(value){
+  document.documentElement.dataset.theme=value==='light'?'light':'dark';
+}
+try{setTheme(localStorage.getItem('course-theme'))}catch{setTheme('dark')}
+function changeTheme(){
+  const theme=document.documentElement.dataset.theme==='light'?'dark':'light';
+  setTheme(theme);
+  try{localStorage.setItem('course-theme',theme)}catch{}
+}
+</script>
 
 <style>
 
-:root{--bg:#f5f7fa;--surface:#fff;--border:#e2e6ec;--border-strong:#d1d5db;--text:#1f2937;--text-2:#6b7280;--text-3:#9ca3af;--brand:#2563eb;--brand-hover:#1d4ed8;--brand-soft:#eef2ff;--ok:#16a34a;--ok-soft:#f0fdf4;--err:#dc2626;--err-soft:#fef2f2;--warn:#d97706;--warn-soft:#fffbeb;--info:#0284c7;--info-soft:#f0f9ff;--sidebar:#0f172a;--sidebar-text:#94a3b8;--sidebar-active:#e2e8f0;--radius-s:6px;--radius-m:8px;--radius-l:10px;--r-pill:999px;--s1:4px;--s2:8px;--s3:12px;--s4:16px;--s5:20px;--s6:24px;--shadow:0 1px 2px rgba(15,23,42,.06);--shadow-hover:0 4px 12px rgba(15,23,42,.08);--font:"Microsoft YaHei","PingFang SC",system-ui,sans-serif;--mono:"Cascadia Code",Consolas,"Microsoft YaHei Mono",monospace}
+:root{--radius-s:6px;--radius-m:8px;--radius-l:10px;--r-pill:999px;--s1:4px;--s2:8px;--s3:12px;--s4:16px;--s5:20px;--s6:24px;--shadow:0 1px 2px rgba(15,23,42,.06);--shadow-hover:0 4px 12px rgba(15,23,42,.08);--font:"Microsoft YaHei","PingFang SC",system-ui,sans-serif;--mono:"Cascadia Code",Consolas,"Microsoft YaHei Mono",monospace}
 
 *{margin:0;padding:0;box-sizing:border-box}
 
@@ -21,26 +32,6 @@ body{font-family:var(--font);background:var(--bg);color:var(--text);min-height:1
 .hidden{display:none!important}
 
 a{color:var(--brand);text-decoration:none}
-
-#topnav{position:fixed;left:0;top:0;bottom:0;width:240px;background:var(--sidebar);flex-direction:column;align-items:stretch;padding:var(--s4) var(--s3);z-index:40;border-radius:0}
-
-#topnav .brand{font-family:var(--mono);font-weight:700;font-size:15px;color:#fff;padding:var(--s2) var(--s3) var(--s4);border-bottom:1px solid rgba(148,163,184,.2);white-space:nowrap}
-
-#topnav .tabs{display:flex;flex-direction:column;gap:var(--s1);padding:var(--s4) 0}
-
-#topnav .tab{display:flex;align-items:center;gap:var(--s2);padding:10px var(--s3);border-radius:var(--radius-s);color:var(--sidebar-text);cursor:pointer;font-size:14px;border-left:3px solid transparent;transition:background .15s,color .15s}
-
-#topnav .tab:hover{color:#fff;background:rgba(148,163,184,.12)}
-
-#topnav .tab.act{color:var(--sidebar-active);background:rgba(37,99,235,.18);border-left-color:var(--brand);font-weight:600}
-
-#topnav .tab.dragging{opacity:.6}
-
-#topnav .right{margin-top:auto;padding:var(--s4) var(--s3) var(--s2);border-top:1px solid rgba(148,163,184,.2);display:flex;flex-direction:column;gap:var(--s3);font-size:12px;color:var(--sidebar-text)}
-
-#topnav .btn-sm{padding:5px 12px;border:1px solid rgba(148,163,184,.45);color:var(--sidebar-text);background:transparent;border-radius:var(--radius-s);cursor:pointer;font-size:12px}
-
-#topnav .btn-sm:hover{color:#fff;border-color:#fff}
 
 .login-card{background:var(--surface);padding:var(--s6);border-radius:var(--radius-l);box-shadow:var(--shadow);border:1px solid var(--border);width:min(420px,calc(100% - 32px));margin:clamp(24px,11vh,104px) auto}
 
@@ -58,15 +49,11 @@ a{color:var(--brand);text-decoration:none}
 #loginBtn:disabled{opacity:.65;cursor:wait}
 .login-help{display:block;margin-top:16px;text-align:center;color:var(--brand);font-size:13px}
 
-#mainWrap{margin-left:240px;padding:var(--s5);min-height:100vh}
-
-.wrap{max-width:1440px;margin:0 auto}
-
 .btn{display:inline-flex;align-items:center;justify-content:center;height:36px;padding:0 var(--s4);border:none;border-radius:var(--radius-s);font-size:13px;font-family:var(--font);cursor:pointer;transition:background .15s,box-shadow .15s;white-space:nowrap}
 
 .btn:disabled{opacity:.45;cursor:not-allowed}
 
-.btn-pri{background:var(--brand);color:#fff}
+.btn-pri{background:var(--brand);color:var(--on-brand)}
 
 .btn-pri:hover:not(:disabled){background:var(--brand-hover)}
 
@@ -78,7 +65,7 @@ a{color:var(--brand);text-decoration:none}
 
 .btn-green:hover:not(:disabled){background:#15803d}
 
-.btn-out{background:#fff;color:var(--text-2);border:1px solid var(--border-strong)}
+.btn-out{background:var(--surface);color:var(--text-2);border:1px solid var(--border-strong)}
 
 .btn-out:hover{color:var(--text);border-color:var(--text-3)}
 
@@ -90,13 +77,9 @@ a{color:var(--brand);text-decoration:none}
 
 .panel-f{padding:var(--s3) var(--s4);border-top:1px solid var(--border);display:flex;gap:var(--s2)}
 
-.dual{display:grid;grid-template-columns:300px 1fr 400px;gap:var(--s4);min-height:calc(100vh - 140px);align-items:start;transition:grid-template-columns .18s}
-
-.dual.xk-collapsed{grid-template-columns:300px 1fr 42px}
-
 .filter-bar{display:flex;flex-wrap:wrap;gap:var(--s2);align-items:center;padding:var(--s2) 0;font-size:13px}
 
-.filter-bar select,.filter-bar input,select{height:36px;padding:0 10px;border:1px solid var(--border-strong);border-radius:var(--radius-s);font-size:13px;background:#fff;color:var(--text);outline:none}
+.filter-bar select,.filter-bar input,select{height:36px;padding:0 10px;border:1px solid var(--border-strong);border-radius:var(--radius-s);font-size:13px;background:var(--surface);color:var(--text);outline:none}
 
 .filter-bar input{width:180px}
 
@@ -108,19 +91,13 @@ a{color:var(--brand);text-decoration:none}
 
 input[type=checkbox],input[type=radio]{accent-color:var(--brand)}
 
-.task-item{padding:var(--s3) 0;border-bottom:1px solid var(--border);font-size:13px}
-
-.task-item .t-name{font-weight:600}
-
-.task-item .t-meta{color:var(--text-2);font-size:12px;margin-top:2px}
-
-.log-box{background:#f8fafc;border:1px solid var(--border);color:var(--text-2);font-family:var(--mono);font-size:12px;padding:var(--s3);border-radius:var(--radius-s);max-height:200px;overflow-y:auto;margin-top:var(--s2);line-height:1.7}
+.log-box{background:var(--bg);border:1px solid var(--border);color:var(--text-2);font-family:var(--mono);font-size:12px;padding:var(--s3);border-radius:var(--radius-s);max-height:200px;overflow-y:auto;margin-top:var(--s2);line-height:1.7}
 
 .cat-tabs{display:flex;gap:var(--s1);flex-wrap:wrap;padding:var(--s2) 0;border-bottom:1px solid var(--border)}
 
-.ctab{padding:5px 12px;border-radius:var(--r-pill);font-size:12px;cursor:pointer;border:1px solid var(--border-strong);background:#fff;white-space:nowrap}
+.ctab{padding:5px 12px;border-radius:var(--r-pill);font-size:12px;cursor:pointer;border:1px solid var(--border-strong);background:var(--surface);white-space:nowrap}
 
-.ctab.act{background:var(--brand);color:#fff;border-color:var(--brand)}
+.ctab.act{background:var(--brand);color:var(--on-brand);border-color:var(--brand)}
 
 .course-item{display:grid;grid-template-columns:1fr auto;gap:var(--s3);padding:var(--s3) 0;border-bottom:1px solid var(--border);font-size:13px;align-items:center}
 
@@ -154,13 +131,13 @@ input[type=checkbox],input[type=radio]{accent-color:var(--brand)}
 
 .schedule-select{position:relative}
 
-.schedule-select summary{list-style:none;cursor:pointer;display:inline-flex;align-items:center;gap:6px;padding:7px 12px;background:#fff;border:1px solid var(--border-strong);border-radius:var(--radius-s);font-size:12px;color:var(--text);user-select:none}
+.schedule-select summary{list-style:none;cursor:pointer;display:inline-flex;align-items:center;gap:6px;padding:7px 12px;background:var(--surface);border:1px solid var(--border-strong);border-radius:var(--radius-s);font-size:12px;color:var(--text);user-select:none}
 
 .schedule-select summary::-webkit-details-marker{display:none}
 
 .schedule-select[open] summary{border-color:var(--brand);box-shadow:0 0 0 3px rgba(37,99,235,.12)}
 
-.schedule-options{position:absolute;top:calc(100% + 6px);left:0;min-width:220px;background:#fff;border:1px solid var(--border);border-radius:var(--radius-m);box-shadow:var(--shadow-hover);padding:var(--s2);z-index:20;display:grid;gap:2px}
+.schedule-options{position:absolute;top:calc(100% + 6px);left:0;min-width:220px;background:var(--surface);border:1px solid var(--border);border-radius:var(--radius-m);box-shadow:var(--shadow-hover);padding:var(--s2);z-index:20;display:grid;gap:2px}
 
 .schedule-options label{display:flex;align-items:center;gap:8px;padding:6px 8px;border-radius:var(--radius-s);cursor:pointer;font-size:12px;color:var(--text)}
 
@@ -169,17 +146,15 @@ input[type=checkbox],input[type=radio]{accent-color:var(--brand)}
 .schedule-options input{width:14px;height:14px}
 
 .schedule-scroll{overflow-x:auto}
-.schedule-table{table-layout:fixed;width:100%;min-width:900px;border-collapse:separate;border-spacing:3px;font-size:12px;background:#f8fafc;border-radius:10px;padding:3px}
+.schedule-table{table-layout:fixed;width:100%;min-width:900px;border-collapse:separate;border-spacing:3px;font-size:12px;background:var(--bg);border-radius:10px;padding:3px}
 .schedule-table th,.schedule-table td{border:none;padding:3px;text-align:center;vertical-align:top;height:52px}
-.schedule-table th{background:#eef2ff;color:#4338ca;font-weight:700;border-radius:8px}
-.schedule-table td{background:#fff;border-radius:8px;box-shadow:var(--shadow)}
-.schedule-table td.empty-cell{background:#f8fafc;box-shadow:none}
+.schedule-table th{background:var(--brand-soft);color:#4338ca;font-weight:700;border-radius:8px}
+.schedule-table td{background:var(--surface);border-radius:8px;box-shadow:var(--shadow)}
+.schedule-table td.empty-cell{background:var(--bg);box-shadow:none}
 .schedule-block{width:100%;height:100%;min-height:46px;border-radius:8px;padding:5px 6px;color:#fff;text-align:left;overflow:hidden;box-sizing:border-box;display:flex;flex-direction:column;justify-content:center}
 .sb-name{font-weight:700;font-size:12px;line-height:1.25;word-break:break-all}
 .sb-weeks{font-size:10px;opacity:.95;margin-top:1px}
 .sb-meta{font-size:10px;opacity:.92;margin-top:2px;line-height:1.3}
-.xk-mini-table{border-collapse:collapse;border:1px solid rgba(148,163,184,.35)}
-.xk-mini-table th,.xk-mini-table td{border:1px solid rgba(148,163,184,.28)}
 .schedule-table th,.schedule-table td{border:1px solid rgba(148,163,184,.28)}
 .schedule-mini.course-card{padding:6px 4px;border-radius:6px}
 .schedule-mini .course-name{font-size:12px}
@@ -197,7 +172,7 @@ input[type=checkbox],input[type=radio]{accent-color:var(--brand)}
 
 .course-weeks{margin-top:4px;font-size:11px;color:var(--text-3);text-align:center}
 
-.field-tag{display:inline-block;padding:2px 8px;border-radius:var(--radius-s);font-size:11px;line-height:1.6;white-space:normal;word-break:break-word;background:#f8fafc;color:var(--text-2)}
+.field-tag{display:inline-block;padding:2px 8px;border-radius:var(--radius-s);font-size:11px;line-height:1.6;white-space:normal;word-break:break-word;background:var(--bg);color:var(--text-2)}
 
 .field-time{background:var(--info-soft);color:#075985}
 
@@ -209,13 +184,13 @@ input[type=checkbox],input[type=radio]{accent-color:var(--brand)}
 
 .field-classComp{background:#fffbeb;color:#b45309}
 
-.field-remark{background:#f8fafc;color:#475569}
+.field-remark{background:var(--bg);color:#475569}
 
 .field-hoursComp{background:#fdf2f8;color:#be185d}
 
 .field-weekHours{background:#f0fdf4;color:#15803d}
 
-.field-totalHours{background:#eef2ff;color:#4338ca}
+.field-totalHours{background:var(--brand-soft);color:#4338ca}
 
 .field-exam{background:var(--err-soft);color:#b91c1c}
 
@@ -223,37 +198,7 @@ input[type=checkbox],input[type=radio]{accent-color:var(--brand)}
 
 .field-teachMode{background:#faf5ff;color:#7e22ce}
 
-.field-nature{background:#f8fafc;color:#334155}
-
-.xk-sched-panel{max-height:calc(100vh - 100px);overflow:hidden}
-
-.xk-sched-body{display:flex;flex-direction:column;gap:var(--s3)}
-
-.xk-mini-table{table-layout:fixed;width:100%;border-collapse:collapse;font-size:12px}
-
-.xk-mini-table th,.xk-mini-table td{border:1px solid var(--border);padding:3px;text-align:center;vertical-align:middle;height:46px;overflow:hidden}
-
-.xk-mini-table th{background:#f8fafc;font-weight:600;color:var(--text-2)}
-
-.xk-mini-table td{background:#fff}
-
-.xk-bar{display:block;width:100%;height:100%;border-radius:6px;padding:4px 5px;cursor:pointer;overflow:hidden;text-align:left;color:#fff;font-size:12px;line-height:1.3;box-sizing:border-box}
-
-.xk-bar:hover{filter:brightness(1.06)}
-
-.xk-bar .xk-n{font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-size:12px}
-
-.xk-bar .xk-m{opacity:.94;font-size:10px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin-top:1px}
-
-.xk-vlabel{display:none;writing-mode:vertical-rl;letter-spacing:2px;font-size:13px;color:var(--text-2);cursor:pointer;height:100%;align-items:center;justify-content:center}
-
-/* 未排课课程提示条：教务对部分课程返回 sksj='--'，不进网格但不能静默消失 */
-.xk-unsched{margin-top:8px;padding:6px 10px;font-size:11px;line-height:1.7;color:var(--text-2);background:var(--bg-2);border:1px dashed var(--border);border-radius:var(--radius-s)}
-.xk-unsched a{color:var(--accent);cursor:pointer;text-decoration:underline}
-
-.dual.xk-collapsed .xk-sched-panel .panel-b{display:none}
-.dual.xk-collapsed .xk-sched-panel .xk-hide{display:none}
-.dual.xk-collapsed .xk-vlabel{display:flex}
+.field-nature{background:var(--bg);color:#334155}
 
 .xk-course-detail{border:1px solid var(--border);border-radius:var(--radius-m);padding:var(--s3);font-size:12px;display:flex;flex-direction:column;gap:6px}
 
@@ -269,13 +214,13 @@ input[type=checkbox],input[type=radio]{accent-color:var(--brand)}
 
 .exam-toolbar{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-bottom:var(--s4)}
 
-.exam-btn{height:40px;padding:0 18px;border:none;border-radius:var(--radius-s);background:var(--brand);color:#fff;font-size:13px;cursor:pointer;font-family:var(--font)}
+.exam-btn{height:40px;padding:0 18px;border:none;border-radius:var(--radius-s);background:var(--brand);color:var(--on-brand);font-size:13px;cursor:pointer;font-family:var(--font)}
 
 .exam-btn:hover{background:var(--brand-hover)}
 
 .sem-radios{display:inline-flex;gap:var(--s1);align-items:center;flex-wrap:wrap}
 
-.sem-radios label{display:inline-flex;align-items:center;gap:5px;padding:6px 12px;background:#fff;border:1px solid var(--border-strong);border-radius:var(--radius-s);font-size:13px;cursor:pointer}
+.sem-radios label{display:inline-flex;align-items:center;gap:5px;padding:6px 12px;background:var(--surface);border:1px solid var(--border-strong);border-radius:var(--radius-s);font-size:13px;cursor:pointer}
 
 .exam-list{display:flex;flex-direction:column;gap:var(--s3);max-width:980px;margin:0 auto}
 
@@ -299,7 +244,7 @@ input[type=checkbox],input[type=radio]{accent-color:var(--brand)}
 
 .exam-meta{display:flex;flex-wrap:wrap;gap:var(--s2)}
 
-.exam-meta span{display:inline-flex;align-items:center;gap:5px;padding:5px 10px;border-radius:var(--radius-s);background:#f8fafc;color:var(--text-2);font-size:12px;line-height:1.4}
+.exam-meta span{display:inline-flex;align-items:center;gap:5px;padding:5px 10px;border-radius:var(--radius-s);background:var(--bg);color:var(--text-2);font-size:12px;line-height:1.4}
 
 .exam-empty{text-align:center;color:var(--text-3);padding:40px 16px;font-size:14px}
 
@@ -331,34 +276,14 @@ input[type=checkbox],input[type=radio]{accent-color:var(--brand)}
 
 @media(max-width:768px){
 
-#topnav{position:relative;width:100%;flex-direction:row;align-items:center;gap:var(--s2);padding:var(--s2);overflow-x:auto}
-
-#topnav .brand{font-size:13px;padding:0 var(--s2);border-bottom:none;white-space:nowrap}
-
-#topnav .tabs{flex-direction:row;gap:var(--s1);padding:0;overflow-x:auto}
-
-#topnav .tab{padding:8px 12px;border-left:none;border-bottom:2px solid transparent;white-space:nowrap}
-
-#topnav .tab.act{border-bottom-color:var(--brand)}
-
-#topnav .right{margin-top:0;padding:0;border-top:none;flex-direction:row;align-items:center;gap:var(--s2);margin-left:auto;white-space:nowrap}
-
-#mainWrap{margin-left:0;padding:var(--s3)}
-
-.dual{grid-template-columns:1fr}
-
 .exam-card{padding:14px}.exam-title{font-size:15px}.exam-head{flex-direction:column}
 
 }
 
-@media(max-width:480px){ #topnav .right #hbDot,#topnav .right #navUser{display:none}}
 
 /* 状态条：显示选课轮次 / 时段 / 异常原因 */
 .health-strip{display:flex;align-items:center;gap:10px;flex-wrap:wrap;
   padding:6px 10px;margin:8px 0;border-radius:6px;font-size:12px;line-height:1.5}
-.health-strip.hs-ok{background:#e8f6ee;color:#0f6b3d;border:1px solid #b7e2c9}
-.health-strip.hs-warn{background:#fff6e0;color:#8a5a00;border:1px solid #f0d79a}
-.health-strip.hs-bad{background:#fdecec;color:#a12727;border:1px solid #f3c0c0}
 .health-strip .hs-meta{opacity:.75;font-family:ui-monospace,Consolas,monospace}
 .health-strip .hs-refresh{margin-left:auto;padding:2px 8px;font-size:11px;cursor:pointer;
   border:1px solid currentColor;border-radius:4px;background:transparent;color:inherit}
@@ -375,6 +300,7 @@ input[type=checkbox],input[type=radio]{accent-color:var(--brand)}
 #catalogRows label{display:flex;align-items:center;gap:12px;padding:9px;border-top:1px solid var(--border);overflow-wrap:anywhere;cursor:pointer}
 #catalogRows label:is(:hover,:has(:checked)){background:var(--bg)}
 #catalogRows input{width:16px;height:16px;flex:none;accent-color:var(--brand)}
+{% include 'dashboard.css' %}
 </style>
 
 </head>
@@ -383,27 +309,23 @@ input[type=checkbox],input[type=radio]{accent-color:var(--brand)}
 
 <div class="topnav" id="topnav" style="display:none">
 
-<div class="brand">教学管理信息服务平台</div>
-
-<div class="tabs">
-
-<div class="tab" data-page="home" draggable="true" onclick="navTo('home')">首页</div>
-
-<div class="tab act" data-page="xk" draggable="true" onclick="navTo('xk')">选课</div>
-
-<div class="tab" data-page="kbcx" draggable="true" onclick="navTo('kbcx')">课表查询</div>
-
-<div class="tab" data-page="cj" draggable="true" onclick="navTo('cj')">成绩查询</div>
-
-<div class="tab" data-page="ks" draggable="true" onclick="navTo('ks')">考试查询</div>
-
+<strong class="wordmark"><svg width="28" height="24" viewBox="0 0 28 24" aria-hidden="true"><path fill="currentColor" d="M0 22 5 3l11-2-5 18z"/><path fill="currentColor" opacity=".7" d="M12 19 17 5l11-3-5 15z"/></svg>课序</strong>
+<nav class="tabs" aria-label="主导航">
+  <button class="tab" data-page="xk" draggable="true" onclick="navTo('xk')">工作台</button>
+  <button class="tab" data-page="kbcx" draggable="true" onclick="navTo('kbcx')">我的课表</button>
+  <button class="tab" data-page="cj" draggable="true" onclick="navTo('cj')">成绩</button>
+  <button class="tab" data-page="ks" draggable="true" onclick="navTo('ks')">考试</button>
+</nav>
+<div class="nav-actions">
+  <span id="syncTime" role="status"></span>
+  <button class="theme-switch" title="切换深浅主题" aria-label="切换深浅主题" onclick="changeTheme()"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><circle cx="12" cy="12" r="9"/><path fill="currentColor" d="M12 3a9 9 0 0 1 0 18Z"/></svg></button>
+  <button class="focus-launch" onclick="openFocus()"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M3 9V3h6m6 0h6v6m0 6v6h-6m-6 0H3v-6"/><circle cx="12" cy="12" r="4"/></svg>Focus</button>
+  <button onclick="doLogout()">退出</button>
 </div>
-
-<div class="right"><span id="hbDot" style="display:none;color:#6f6;font-size:11px">心跳正常</span><span id="navUser"></span><button class="btn-sm" onclick="doLogout()">退出</button></div>
-
 </div>
 
 <section id="loginSec" class="login-card" aria-labelledby="loginTitle">
+  <div class="login-brand"><strong class="wordmark"><svg width="28" height="24" viewBox="0 0 28 24" aria-hidden="true"><path fill="currentColor" d="M0 22 5 3l11-2-5 18z"/><path fill="currentColor" opacity=".7" d="M12 19 17 5l11-3-5 15z"/></svg>课序</strong><button class="theme-switch" title="切换深浅主题" aria-label="切换深浅主题" onclick="changeTheme()"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><circle cx="12" cy="12" r="9"/><path fill="currentColor" d="M12 3a9 9 0 0 1 0 18Z"/></svg></button></div>
   <h2 id="loginTitle">登录教务系统</h2>
   <p class="login-note">通过 HTTPS 直连教务网站。<br>本机仅保存会话，不保存密码。</p>
   <div id="bootHint" role="status">正在检查登录状态…</div>
@@ -444,36 +366,48 @@ input[type=checkbox],input[type=radio]{accent-color:var(--brand)}
 
 <div class="wrap hidden" id="mainWrap">
 
-<div id="page-xk"><div class="dual">
-
-<div class="panel" style="max-height:calc(100vh - 100px)">
-
-<div class="panel-h"><span>🚀</span> 自助抢课</div>
-
-<div class="panel-b">
-
-<div class="set-row"><label title="教务会话保存在本地 session.json，心跳保活期间刷新页面无需重新登录"><input type="checkbox" id="keepLogin" checked disabled> 保持登录（本地会话保活中）</label></div>
-
-<div class="set-row"><b>待选计划</b><button onclick="restorePlan()">恢复本学期计划</button></div>
-<div class="c-meta">增删自动保存在此浏览器。恢复后需手动启动，每门课独立结束。</div>
-<div class="set-row"><label>目标阶段 <select id="targetPhase"><option value="2">第二阶段</option><option value="3">第三阶段</option></select></label></div>
-
-<div id="taskList"><div class="empty">暂未添加课程</div></div>
-
-<div style="margin:6px 0"><b>日志查看</b></div>
-
-<div class="log-box" id="logBox"><div>等待任务启动...</div></div>
-
+<div id="page-xk">
+<div class="health-strip hidden" id="healthStrip"></div>
+<nav class="jump" aria-label="快速定位"><a href="#xkSchedulePanel">周课表</a><a href="#taskPanel">任务</a><a href="#catalogPanel">课程库</a><a href="#activity">动态</a></nav>
+<div class="dual">
+<section class="panel" id="taskPanel">
+  <div class="panel-h">选课任务 <span id="taskCount" class="sub"></span>
+    <button class="push" onclick="restorePlan()">恢复计划</button>
+    <button onclick="document.getElementById('displayOptions').showModal()">监视项</button>
+  </div>
+  <div id="taskList"><div class="empty">正在读取任务…</div></div>
+  <div class="panel-f">
+    <select aria-label="目标阶段" id="targetPhase" onchange="updateMonUI()"><option value="">选择阶段</option><option value="2">第二阶段</option><option value="3">第三阶段</option></select>
+    <button class="push btn-pri" id="startBtn" onclick="startMon()" disabled>启动全部</button>
+    <button class="danger" id="stopBtn" onclick="stopMon()" disabled>全部停止</button>
+  </div>
+</section>
+<dialog id="displayOptions">
+  <form method="dialog">
+    <div class="panel-h">自定义监视项<button class="push">完成</button></div>
+    <fieldset><legend>任务信息</legend>
+      <label><input type="checkbox" value="attempts" checked> 尝试次数</label>
+      <label><input type="checkbox" value="interval"> 设定间隔</label>
+      <label><input type="checkbox" value="checked"> 上次检查</label>
+      <label><input type="checkbox" value="choices" checked> 目标班级</label>
+      <label><input type="checkbox" value="term"> 任务学期</label>
+    </fieldset>
+    <fieldset><legend>辅助信息</legend>
+      <label><input type="checkbox" value="activity" checked> 操作动态</label>
+      <label><input type="checkbox" value="round"> 教务轮次参数</label>
+    </fieldset>
+    <p>选择教学班时可设置监控间隔。定时盯课暂未接入。</p>
+    <p>计划随增删保存在本浏览器，恢复后需手动启动。</p>
+  </form>
+</dialog>
+<section class="panel" id="catalogPanel">
+<div class="panel-h">课程库 <span id="catLabel" class="sub">全部课程</span>
+<button class="push" id="openPlannerMain">离线挑课</button>
+<button onclick="doSearch(1,true)">同步列表</button>
+<button onclick="document.getElementById('cacheMenu').showModal()">缓存</button>
 </div>
-
-<div class="panel-f"><button class="btn btn-green" id="startBtn" onclick="startMon()" style="flex:1">开始自助抢课</button><button class="btn btn-red" id="stopBtn" onclick="stopMon()" disabled>停止</button></div>
-
-</div>
-
-<div class="panel" style="max-height:calc(100vh - 100px)">
-
-<div class="panel-h"><span>📚</span> 板块课<span style="font-weight:400;font-size:11px;color:#888;margin-left:8px" id="catLabel">全部课程</span>
-<button class="btn btn-out" id="openPlannerMain" style="margin-left:auto">离线挑课</button></div>
+<dialog id="cacheMenu"><form method="dialog"><div class="panel-h">课程缓存<button class="push">关闭</button></div>
+<div class="panel-b"><button onclick="exportCache()">导出缓存</button> <button onclick="importCache()">导入缓存</button></div></form></dialog>
 
 <div class="panel-b">
 
@@ -491,19 +425,12 @@ input[type=checkbox],input[type=radio]{accent-color:var(--brand)}
 
 <button class="btn btn-pri" onclick="doSearch()" style="padding:4px 10px;font-size:12px">检索</button>
 
-<button class="btn" onclick="doSearch(1,true)" style="padding:4px 10px;font-size:12px">同步列表</button>
-
-<button class="btn" onclick="exportCache()" title="把已抓取的选课列表导出为本地 JSON（留档 / 换机导入）" style="padding:4px 10px;font-size:12px">导出缓存</button>
-
-<button class="btn" onclick="importCache()" title="导入此前导出的选课列表 JSON（按板块合并，较新者优先）" style="padding:4px 10px;font-size:12px">导入缓存</button>
-
 <input type="file" id="cacheFile" accept="application/json,.json" style="display:none" onchange="onCacheFile(this)">
 
 </div>
 
 <div class="cat-tabs" id="catTabs"></div>
 
-<div class="health-strip hidden" id="healthStrip"></div>
 
 <div id="searchRes" style="margin-top:8px"></div>
 
@@ -511,25 +438,21 @@ input[type=checkbox],input[type=radio]{accent-color:var(--brand)}
 
 </div>
 
-</div>
-
-<div class="panel xk-sched-panel" id="xkSchedulePanel">
-
-<div class="panel-h"><span>📋</span> <span class="xk-hide">已选课表</span>
-<span style="flex:1" class="xk-hide"></span>
-<button class="btn btn-out xk-hide" onclick="syncXkSchedule()" style="padding:4px 10px;font-size:12px">同步 API</button>
-<button class="btn btn-out xk-hide" onclick="toggleXkPanel()" style="padding:4px 10px;font-size:12px" id="xkPanelToggle">收起</button>
-</div>
-
-<div class="xk-vlabel" onclick="toggleXkPanel()" title="展开课表">已选课表</div>
-
-<div class="panel-b xk-sched-body" id="xkSchedBody">
-<div id="xkMiniTable"><div class="empty">点击同步或进入课表查询加载已选课表</div></div>
-<div id="xkCourseDetail" class="xk-course-detail"></div>
-</div>
-
-</div>
-
+</section>
+<section class="panel" id="xkSchedulePanel">
+  <div class="panel-h">已选周课表 <span class="sub" id="weekStatus"></span>
+    <button class="push" onclick="syncXkSchedule()">同步课表</button>
+    <button onclick="toggleXkPanel()" id="xkPanelToggle" aria-expanded="true">收起</button>
+  </div>
+  <div id="xkSchedBody">
+    <div id="xkMiniTable"><div class="empty">请先同步已选课表</div></div>
+    <div id="xkCourseDetail" class="xk-course-detail"></div>
+  </div>
+</section>
+<section class="panel" id="activity">
+  <div class="panel-h">操作动态<button class="push" onclick="document.getElementById('logBox').replaceChildren()">清除</button></div>
+  <div class="log-box" id="logBox"><div>等待操作</div></div>
+</section>
 </div></div>
 
 <div id="page-kbcx" class="hidden"><div class="panel">
@@ -587,7 +510,6 @@ input[type=checkbox],input[type=radio]{accent-color:var(--brand)}
 
 </div></div>
 
-<div id="page-home" class="hidden"><div class="panel"><div class="panel-b"><div class="empty">首页 - 待开发</div></div></div></div>
 
 <div id="page-cj" class="hidden"><div class="exam-page">
 
@@ -673,7 +595,13 @@ let selectionTermKey='', searchSequence=0;
 function acceptSelectionTerm(term){
   if(!term)return;
   const key=[term.xnm,term.xqm,term.generation].join('|');
-  if(key!==selectionTermKey){selectionTermKey=key;searchSequence++;pageCache={};lastSearchData=null;xkEvents=[];xkLoaded=false;}
+  if(!selectionTermKey.startsWith([term.xnm,term.xqm,''].join('|'))){
+    heldSlots.clear();
+    refreshConflicts();
+  }
+  if(key!==selectionTermKey){selectionTermKey=key;searchSequence++;pageCache={};lastSearchData=null;xkEvents=[];xkLoaded=false;weekSequence++;xkClearDetail();
+    document.getElementById('weekStatus').textContent='';
+    document.getElementById('xkMiniTable').innerHTML='<div class="empty">请同步当前学期课表</div>';}
 }
 function selectionPayload(){
   if(!lastSearchData||!lastSearchData.term)throw new Error('请先查询当前目标学期课程');
@@ -685,6 +613,11 @@ async function confirmSelectionTerm(generation){
   const r=await fetch('/api/selection/term',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({xnm,xqm,generation})});
   const d=await r.json();alert(d.message||'确认失败');if(!d.ok)return;
   healthCache={ts:0,data:null};const h=await getHealth(false);renderHealthStrip(h);categories=h.categories||[];renderCatTabs();doSearch();
+  syncXkSchedule();
+}
+function termLabel(term){
+  const semester={'3':'第一学期','12':'第二学期'}[term.xqm];
+  return semester&&term.xnm?esc(term.xnm)+'–'+(Number(term.xnm)+1)+' '+semester:'学期待确认';
 }
 function renderHealthStrip(h){
   if(h)acceptSelectionTerm(h.term);
@@ -696,13 +629,12 @@ function renderHealthStrip(h){
   else if(h.round&&h.round.fallback_used){cls='hs-warn';}
   const r=h.round||{};
   const extra=[];
-  if(h.term)extra.push('目标 '+esc(h.term.xnm||'待确认')+' / '+esc(h.term.xqm||'待确认')+' · '+esc(h.term.source||''));
   if(r.rwlx)extra.push('rwlx='+esc(r.rwlx));
   if(r.xklc)extra.push('xklc='+esc(r.xklc));
   if(r.isinxksj)extra.push('isinxksj='+esc(r.isinxksj));
   el.className='health-strip '+cls;
-  el.innerHTML='<span>'+esc(txt)+'</span>'+
-    (extra.length?'<span class="hs-meta">'+extra.join(' · ')+'</span>':'')+
+  el.innerHTML=(h.term?'<b>'+termLabel(h.term)+'</b>':'')+'<span>'+esc(txt)+'</span>'+
+    (extra.length?'<span class="hs-meta" data-field="round">'+extra.join(' · ')+'</span>':'')+
     '<button class="hs-refresh" id="confirmTerm">确认目标学期</button>'+
     '<button class="hs-refresh" onclick="refreshAll()">刷新状态</button>';
   const generation=h.term?.generation;
@@ -769,7 +701,7 @@ async function loadCategories(){
   renderCatTabs();
 }
 
-function renderCatTabs(){const c=document.getElementById('catTabs');let h='<div class="ctab'+(activeKklxdm?'':' act')+'" onclick="setCat(\'\')">全部</div>';for(const t of categories){h+='<div class="ctab'+(activeKklxdm===t.kklxdm?' act':'')+'" onclick="setCat(\''+esc(t.kklxdm)+'\')">'+esc(t.name)+'</div>'}c.innerHTML=h}
+function renderCatTabs(){const c=document.getElementById('catTabs');let h='<button class="ctab'+(activeKklxdm?'':' act')+'" onclick="setCat(\'\')">全部</button>';for(const t of categories){h+='<button class="ctab'+(activeKklxdm===t.kklxdm?' act':'')+'" onclick="setCat(\''+esc(t.kklxdm)+'\')">'+esc(t.name)+'</button>'}c.innerHTML=h}
 
 function setCat(k){activeKklxdm=k;renderCatTabs();document.getElementById('catLabel').textContent=categories.find(c=>c.kklxdm===k)?.name||'全部课程';doSearch()}
 
@@ -837,7 +769,7 @@ function renderResults(d){lastSearchData=d;const c=document.getElementById('sear
   if(searchPage>pages)searchPage=pages;
   const start=(searchPage-1)*ps;const courses=all.slice(start,start+ps);
   d.page=searchPage;d.pages=pages;d.total=all.length;
-  const notice=d.unmatched?'<div class="c-meta">候选核对 · '+esc(d.term.xnm)+' 学年 / 学期码 '+esc(d.term.xqm)+
+  const notice=d.unmatched?'<div class="c-meta">候选核对 · '+termLabel(d.term)+
     (d.unmatched.length?' · 未匹配，已跳过：'+esc(d.unmatched.join('、')):'')+'</div>':'';
   if(!all.length){const g=(document.getElementById('fltGroup')||{}).value;c.innerHTML=notice+'<div class="empty">'+(g?'该课程组在当前板块下暂无课程（可切换板块或清空筛选）':'暂无课程数据（选课期未开放或该板块无课程）')+'</div>';return}
 // 后端已按课程号去重并分页：courses 只是当前页，总数看 d.total
@@ -848,36 +780,23 @@ const sourceTag=d.from_disk?'':'<span class="tag tag-info">'+(d.source==='memory
 const kwTag=d.keyword?' · 关键词「'+esc(d.keyword)+'」命中 '+(d.filtered_total!=null?d.filtered_total:d.total)+' 门':'';
 const head='<div class="c-meta" style="padding:2px 0 6px;color:#888">'+staleTag+diskTag+sourceTag+'第 '+d.page+' / '+(d.pages||1)+' 页 · 共 '+(d.total!=null?d.total:courses.length)+' 门课程（'+rawTotal+' 个教学班）'+kwTag+'</div>';
 c.innerHTML=notice+head+courses.map((co,i)=>{const cid=co.course_id||co.id;
-  const hasDet=co.detail_loaded===true;
-  const cap=parseInt(co.capacity)||0,sel=parseInt(co.selected)||0;
-  // 余量以班级列表汇总(result.remaining)为准；仅在已知容量时才自行相减
-  const rem=co.remaining!==''&&co.remaining!==undefined&&co.remaining!==null?parseInt(co.remaining):(cap>0?Math.max(0,cap-sel):null);
   const inQueue=tasks.some(t=>(t.course_id||t.id)===cid);
-  const sels=(co.classes||[]).map(cl=>parseInt(cl.selected)||0).filter(n=>n>0);
-  // 余量未知但已拿到各班已选人数时，显示「已选N人」而不是空泛的「余量待查」
-  let stateTag;
-  if(rem===null)stateTag=sels.length?'<span class="tag tag-info">已选 '+Math.max.apply(null,sels)+' 人</span>':'<span class="tag tag-info">余量待查</span>';
-  else stateTag=rem>0?'<span class="tag tag-ok">余量 '+rem+'</span>':'<span class="tag tag-full">已满</span>';
-  const cntTag=co.class_count?'<span class="tag tag-info">'+co.class_count+' 个教学班</span>':'';
-  // 课程号不再平铺（无意义字母数字码），移入 title 悬停可见
-  // 精简展示：只留 课程名 / 教师 / 时间 / 余量；地点、学分、已选容量、教学班数
-  // 收进 title（悬停可见），避免一行堆满次要信息（2026-09-14 用户反馈）
-  const meta=(co.location?'地点：'+co.location+'  ':'')+(co.credit?'学分：'+co.credit+'  ':'')
-    +(hasDet&&cap?'已选 '+sel+'/'+cap+'  ':'')+(co.class_count?co.class_count+' 个教学班':'');
-  return'<div class="course-row"><div class="course-item" title="'+esc(co.course_code||cid)+(meta?' | '+esc(meta):'')+'"><div><div class="c-name">'+esc(co.name||'')+'</div>'
+  const stateTag='<span class="tag tag-info">'+(co.class_count?esc(co.class_count)+' 个班':'余量待查')+'</span>';
+  const meta=[co.location,co.credit&&co.credit+' 学分'].filter(Boolean).join(' · ');
+  return'<div class="course-row"><div class="course-item" title="'+esc(co.course_code||cid)+(meta?' | '+esc(meta):'')+'"><div><div class="c-name">'+esc(co.name||'')+' <small>'+esc(co.course_code||cid)+'</small></div>'
     +'<div class="c-meta">'+(co.teacher?'<span>'+esc(co.teacher)+'</span>':'')+(co.time?'<span>'+esc(co.time)+'</span>':'')+(co.group?'<span class="tag tag-info">'+esc(co.group)+'</span>':'')+stateTag+'</div></div>'
     +'<div class="c-actions">'
-    // 未入队时只给「选班并加入抢课」：点开班级列表后选具体班级（或一键自动挑有余量的班），
-    // 避免"没选班就开始抢"。已入队则给「取消抢课」+「查看班级」。
-    +(inQueue
-      ? '<button class="btn-red" onclick="removeTask(\''+esc(cid)+'\')" style="padding:4px 8px;font-size:11px">取消抢课</button>'
-        + '<button onclick="toggleClasses(\''+esc(cid)+'\','+i+')" style="padding:4px 8px;font-size:11px;margin-top:4px">查看班级</button>'
-      : '<button class="btn-pri" onclick="toggleClasses(\''+esc(cid)+'\','+i+')" style="padding:4px 8px;font-size:11px">选班并加入抢课</button>')
+    +(inQueue?'<button class="danger" data-remove-index="'+i+'">移出计划</button>':'')
+    +'<button data-view-index="'+i+'">'+(inQueue?'查看班级':'选班')+'</button>'
     +(d.unmatched&&!inQueue?'<button data-plan-index="'+i+'">按班号加入计划</button>':'')
     +'</div></div>'
-    // 班级详情内联面板：紧跟在**当前课程下方**展开（2026-09-14 由底部固定面板改为内联）
-    +'<div class="cls-panel" id="cls-'+i+'" style="display:none;margin:0 0 8px;padding:8px 10px;border:1px solid #e5e5e5;border-radius:6px;background:#fafafa"></div>'
+    +'<div class="cls-panel" id="cls-'+i+'" style="display:none"></div>'
     +'</div>'}).join('')+renderPager(d);
+  c.querySelectorAll('[data-view-index]').forEach(btn=>btn.onclick=()=>{
+    const i=Number(btn.dataset.viewIndex);
+    toggleClasses(courses[i].course_id||courses[i].id,i);
+  });
+  c.querySelectorAll('[data-remove-index]').forEach(btn=>btn.onclick=()=>removeTask(courses[btn.dataset.removeIndex].course_id));
   c.querySelectorAll('[data-plan-index]').forEach(btn=>btn.onclick=()=>{
     const i=Number(btn.dataset.planIndex);
     toggleClasses(courses[i].course_id,i,true);
@@ -926,18 +845,23 @@ async function toggleClasses(cid,idx,planning=false){
   renderChoices(cls);
 }catch(e){if(current())box.innerHTML='<div class="empty">查询异常：'+esc(e.message)+'</div>'}
 function renderChoices(cls){
-  box.innerHTML='<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px"><b>'+(planning?'课程列表班号 · 无实时余量':'班级详情')+'（'+cls.length+' 个）</b><span>'
+  box.innerHTML='<div style="display:flex;flex-wrap:wrap;gap:6px;justify-content:space-between;align-items:center;margin-bottom:6px"><b>'+(planning?'课程列表班号 · 无实时余量':'班级详情')+'（'+cls.length+' 个）</b><span>'
+    +'<label title="仅本次加入生效，实际受调度及冷却影响">监控间隔 <select data-period><option value="">系统默认</option><option value="1">1 秒</option><option value="3">3 秒</option><option value="10">10 秒</option></select></label> '
     +'<button class="btn-pri" data-ordered disabled>按勾选顺序加入</button> <button data-any>不限班</button> '
     +'<button data-collapse style="font-size:11px;padding:2px 8px">收起</button></span></div>'
     +cls.map(cl=>'<div class="course-item" style="padding:6px 0"><div><div style="font-size:12px;font-weight:500">'+esc(cl.extra&&cl.extra.jxb_mc?cl.extra.jxb_mc:'')+'</div>'
     +'<div class="c-meta" style="font-size:11px">'+(cl.teacher?'<span>'+esc(cl.teacher)+'</span>':'')+(cl.location?'<span>'+esc(cl.location)+'</span>':'')+'</div>'
-    +(cl.time?'<div class="c-meta" style="font-size:11px"><span>'+esc(cl.time)+'</span></div>':'')
-    +(planning?'':'<div class="c-meta" style="font-size:11px">'+(cl.is_full?'<span class="tag tag-full">已满</span>':'<span class="tag tag-ok">余 '+cl.remaining+'</span>')+'<span class="tag tag-info">'+esc(cl.selected)+'/'+esc(cl.capacity)+'</span></div>')+'</div>'
+    +(cl.time?'<div class="c-meta"><span>'+esc(cl.time)+'</span><strong data-conflict="'+esc(cl.time)+'"></strong></div>':'')
+    +(planning?'':'<div class="c-meta" style="font-size:11px">'+(cl.is_full?'<span class="tag tag-full">已满</span>':'<span class="tag tag-ok">余 '+esc(cl.remaining)+'</span>')+'<span class="tag tag-info">'+esc(cl.selected)+'/'+esc(cl.capacity)+'</span></div>')+'</div>'
     +'<div class="c-actions"><label><input type="checkbox" data-choice> <span>备选</span></label> <button class="btn-pri" data-single>仅此班</button></div></div>').join('')
   const order=[];
   const boxes=[...box.querySelectorAll('[data-choice]')];
   const ordered=box.querySelector('[data-ordered]');
-  const add=opts=>addPlanItem(cid,(co&&co.name)||cid,kk,opts);
+  const add=opts=>{
+    const period=box.querySelector('[data-period]').value;
+    addPlanItem(cid,co.name||cid,kk,period?{...opts,interval:Number(period)}:opts);
+  };
+  refreshConflicts();
   box.querySelector('[data-collapse]').onclick=()=>toggleClasses(cid,idx,planning);
   box.querySelector('[data-any]').onclick=()=>add({mode:'any'});
   ordered.onclick=()=>add({mode:'ordered',choices:order.slice()});
@@ -1013,19 +937,21 @@ async function restorePlan(){
     const d=await refreshTasks();
     const plan=JSON.parse(localStorage.getItem(planKey(d)));
     if(!plan)throw Error('本浏览器没有该学期的计划');
-    if(!confirm('用本学期保存的计划替换当前队列？恢复不会启动监控。'))return;
+    if(!confirm('用本学期保存的计划替换当前队列？恢复不会启动监控，监控间隔将重置为系统默认。'))return;
     const result=await taskPost('tasks/restore',{...plan,generation:d.term.generation});
     if(!result.ok)throw Error(result.message);
     await refreshTasks();rerenderResults();logAdd(result.message);
   }catch(e){alert(e.message)}
 }
 
-let displayedPlan=null;
+let displayedPlan=null,syncFailed=false;
 async function refreshTasks(save=false){
   try{
     const d=await (await fetch('/api/tasks')).json();
     if(!d.ok)throw Error('请重新登录');
-    tasks=d.tasks;monitoring=d.monitoring;renderTasks();updateMonUI();
+    tasks=d.tasks;monitoring=d.monitoring;syncFailed=false;
+    document.getElementById('syncTime').textContent='任务同步 '+new Date().toLocaleTimeString('zh-CN',{hour12:false});
+    renderTasks();updateMonUI();
     displayedPlan={owner:d.owner,xnm:d.term.xnm,xqm:d.term.xqm,task_ids:tasks.map(t=>t.task_id)};
     if(save){
       const {xnm,xqm}=d.term;
@@ -1038,7 +964,12 @@ async function refreshTasks(save=false){
       else localStorage.removeItem(planKey(d));
     }
     return d;
-  }catch(e){if(save)alert('队列已变更，本地计划保存失败：'+e.message);else logAdd(e.message)}
+  }catch(e){
+    syncFailed=true;
+    document.getElementById('syncTime').textContent='任务同步失败';
+    updateMonUI();
+    if(save)alert('队列已变更，本地计划保存失败：'+e.message);else logAdd(e.message);
+  }
 }
 
 /* 任务列表每 3 秒轮询重渲染；用 openLogs 记住哪些日志面板是展开的，
@@ -1046,16 +977,62 @@ async function refreshTasks(save=false){
 const openLogs=new Set();
 function trackLog(el){const id=el.dataset.tid;if(el.open)openLogs.add(id);else openLogs.delete(id)}
 
-function renderTasks(){const c=document.getElementById('taskList');if(!tasks.length){c.innerHTML='<div class="empty">暂未添加课程</div>';return}c.innerHTML=tasks.map(t=>{const s=t.status==='running'?'监控中':t.status==='success'?'已抢到':t.status==='idle'?'待启动':'已停止';const tid=esc(t.task_id||t.course_id||t.id);const lg=t.log||[];const logHtml=lg.length?('<details '+(openLogs.has(t.task_id)?'open':'')+' data-tid="'+tid+'" ontoggle="trackLog(this)" style="margin-top:4px"><summary style="font-size:11px;color:#888;cursor:pointer">抢课日志（'+lg.length+' 条，点击展开）</summary><div style="max-height:180px;overflow:auto;font-size:11px;color:#666;margin-top:4px;white-space:pre-wrap;line-height:1.5">'+lg.slice(-60).map(function(x){return esc(x)}).join('\n')+'</div></details>'):'';return'<div class="task-item"><div class="t-name">'+esc(t.course_name||t.name)+'</div><div class="t-meta">'+s+' | 学期 '+esc(t.xnm||'')+'/'+esc(t.xqm||'')+' | 班级 '+esc(t.choices.length?t.choices.join(' → '):t.target_jxb_id||'不限班')+' | 尝试 '+t.attempts+' 次 | '+esc(t.last_msg||'')+'</div>'+logHtml+'<button class="btn-red" data-remove="'+esc(t.course_id)+'" style="padding:2px 6px;font-size:10px;margin-top:4px">移出计划</button></div>'}).join('');c.querySelectorAll('[data-remove]').forEach(b=>b.onclick=()=>removeTask(b.dataset.remove))}
+let lastTaskMarkup;
+const monitorFields=document.querySelectorAll('#displayOptions input');
+function applyFields(){
+  for(const field of monitorFields)document.body.classList.toggle('hide-'+field.value,!field.checked);
+}
+try{
+  const hidden=JSON.parse(localStorage.getItem('course-hidden-fields'));
+  if(Array.isArray(hidden))for(const field of monitorFields)field.checked=!hidden.includes(field.value);
+}catch{}
+applyFields();
+for(const field of monitorFields)field.onchange=()=>{
+  applyFields();
+  try{localStorage.setItem('course-hidden-fields',JSON.stringify([...monitorFields].filter(f=>!f.checked).map(f=>f.value)))}catch{}
+};
+
+function renderTasks(){
+  const c=document.getElementById('taskList');
+  document.getElementById('taskCount').textContent=tasks.length+' 门 · '+tasks.filter(t=>t.status==='running').length+' 监控中';
+  if(!tasks.length){lastTaskMarkup=null;c.innerHTML='<div class="empty">从课程库选班，或恢复本学期计划</div>';return}
+  const labels={running:'监控中',success:'已选上',idle:'待启动',stopped:'已停止',failed:'未成功'};
+  const html=tasks.map(t=>{
+    const time=t.last_checked_at&&t.attempts?new Date(t.last_checked_at*1000).toLocaleTimeString('zh-CN',{hour12:false}):'—';
+    const tid=esc(t.task_id||t.course_id);
+    const logs=(t.log||[]).slice(-60).map(esc).join('\n');
+    return '<article class="task-item"><div><b>'+esc(t.course_name||t.course_id)+'</b>'+
+      '<span class="task-state '+esc(t.status)+'">'+esc(labels[t.status]||t.status)+'</span>'+
+      '<small data-field="choices">'+esc(t.choices.length?t.choices.join(' → '):t.target_jxb_id||'不限班')+'</small>'+
+      '<small data-field="attempts">尝试 '+esc(t.attempts)+' 次</small>'+
+      '<small data-field="checked">检查 '+time+'</small>'+
+      '<small data-field="interval">间隔 '+esc(t.interval)+' s</small>'+
+      '<small data-field="term">'+termLabel(t)+'</small>'+
+      '<button class="push" data-remove="'+esc(t.course_id)+'">移出计划</button></div>'+
+      (logs?'<details data-tid="'+tid+'" ontoggle="trackLog(this)"><summary>'+esc(t.last_msg||'任务日志')+'</summary><pre>'+logs+'</pre></details>':esc(t.last_msg||''))+'</article>';
+  }).join('');
+  if(lastTaskMarkup===html)return;
+  lastTaskMarkup=html;
+  c.innerHTML=html;
+  c.querySelectorAll('details').forEach(el=>el.open=openLogs.has(el.dataset.tid));
+  c.querySelectorAll('[data-remove]').forEach(b=>b.onclick=()=>removeTask(b.dataset.remove));
+}
 
 function logAdd(msg){const box=document.getElementById('logBox');const ts=new Date().toLocaleTimeString();box.innerHTML+='<div>['+ts+'] '+esc(msg)+'</div>';if(box.children.length>60)box.removeChild(box.firstChild);box.scrollTop=box.scrollHeight}
 
-/* 启动前强制风险确认（借鉴 cookie9 accept-risk）：确认一次后本页面内不再重复弹窗，
-   后端会话级标记为准，重新登录后须再次确认 */
-async function startMon(){if(!riskAccepted){if(!confirm(GRAB_RISK_TEXT))return;try{const ar=await fetch('/api/grab/accept-risk',{method:'POST'});const ad=await ar.json();if(!ad.ok){alert(ad.error||'风险确认失败');return}riskAccepted=true}catch(e){alert(e.message);return}}
+let starting=false;
+async function startMon(){
+  const phase=document.getElementById('targetPhase').value;
+  if(starting||syncFailed||monitoring||!phase||!tasks.length||!displayedPlan)return;
+  const plan={...displayedPlan,phase};
+  if(!confirm('第'+phase+'阶段 · 启动所列全部 '+tasks.length+' 门课程\n'+tasks.map(t=>t.course_name||t.course_id).join('、')+'\n'+GRAB_RISK_TEXT))return;
+  starting=true;updateMonUI();
   try{
-    const phase=document.getElementById('targetPhase').value;
-    const plan={...displayedPlan,phase};
+    if(!riskAccepted){
+      const ad=await taskPost('grab/accept-risk',{});
+      if(!ad.ok)throw Error(ad.error||'风险确认失败');
+      riskAccepted=true;
+    }
     let d=await taskPost('monitor/start',plan);
     if(Number.isInteger(d.confirmation)){
       if(!confirm('教务入口已开放，但无法识别阶段。请先在教务核实第'+phase+'阶段确已开放。确认后每门仅检查一次，有余量会提交。继续？'))return;
@@ -1063,12 +1040,23 @@ async function startMon(){if(!riskAccepted){if(!confirm(GRAB_RISK_TEXT))return;t
     }
     if(!d.ok){if(d.error==='risk_not_accepted')riskAccepted=false;throw Error(d.message||'启动失败')}
     logAdd(d.message+'，目标第'+phase+'阶段');await refreshTasks();
-  }catch(e){alert(e.message)}
+  }catch(e){alert(e.message)}finally{starting=false;updateMonUI()}
 }
 
-async function stopMon(){try{await fetch('/api/monitor/stop',{method:'POST'});monitoring=false;logAdd('自助抢课已停止');updateMonUI()}catch(e){}}
+async function stopMon(){
+  try{
+    const d=await taskPost('monitor/stop',{});
+    if(!d.ok)throw Error(d.message||d.error||'停止未确认');
+    monitoring=false;logAdd('已停止全部监控');updateMonUI();await refreshTasks();
+  }catch(e){logAdd(e.message);alert('停止未确认，请核对任务状态。'+e.message)}
+}
 
-function updateMonUI(){document.getElementById('startBtn').disabled=monitoring;document.getElementById('stopBtn').disabled=!monitoring}
+function updateMonUI(){
+  document.getElementById('taskPanel').classList.toggle('sync-failed',syncFailed);
+  document.getElementById('startBtn').disabled=starting||syncFailed||monitoring||!tasks.length||!document.getElementById('targetPhase').value;
+  document.getElementById('stopBtn').disabled=!monitoring;
+  renderFocus();
+}
 
 let scheduleCache=[];let icsCache=[];
 function initScheduleYearSelect(){const sel=document.getElementById('kbXn');if(!sel)return;const cur=sel.value||'2026';sel.innerHTML='';for(let y=2031;y>=2000;y--){const o=document.createElement('option');o.value=String(y);o.textContent=y+'-'+(y+1);if(String(y)===cur)o.selected=true;sel.appendChild(o)}}
@@ -1151,53 +1139,40 @@ let xkEvents=[];let xkLoaded=false;let xkCollapsed=false;let xkSel=null;
    两个必须兼容的点（旧实现都漏了）：
    1) 单节课是 '第3节' 而非 '第3-5节'，旧正则 /第(\d+)-(\d+)节/ 要求必须有 '-'，整段被丢弃；
       故连字符段改为可选，单节时 period_end=period_start。
-   2) 分隔符是 <br/>（非顿号），先统一替换为分隔符再切；且同一段可能重复出现同一天不同周次
-      （如上面第 3 条），必须全部保留而不是只取第一段 —— 渲染层负责合并。 */
+   2) 周次内部可能包含逗号，直接匹配所有时段，保留每段完整的周次。 */
 function xkParseTime(t){const out=[];if(!t)return out;const dmap={'一':1,'二':2,'三':3,'四':4,'五':5,'六':6,'日':7};
-  const segs=String(t).replace(/<br\s*\/?>/gi,'\u0001').split(/[\u0001、，,;；]/);
-  for(const seg of segs){const m=seg.match(/星期([一二三四五六日])第(\d+)(?:-(\d+))?节(?:\{([^}]*)\})?/);if(!m)continue;
+  for(const m of String(t).matchAll(/星期([一二三四五六日])第(\d+)(?:-(\d+))?节(?:\{([^}]*)\})?/g)){
     const s=parseInt(m[2])||0;out.push({day:dmap[m[1]]||0,period_start:s,period_end:parseInt(m[3])||s,weeks_str:m[4]||''})}
   return out}
-async function syncXkSchedule(){const sequence=searchSequence;const box=document.getElementById('xkMiniTable');box.innerHTML='<div class="empty">同步中...</div>';try{const r=await fetch('/api/selected',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'});const d=await r.json();if(sequence!==searchSequence)return;if(!d.ok||d.error){box.innerHTML='<div class="empty">'+esc(d.error||'同步失败')+'</div>';return}xkEvents=(d.courses||[]).map(c=>{
+let weekSequence=0;
+async function syncXkSchedule(){
+  const sequence=++weekSequence,box=document.getElementById('xkMiniTable');
+  xkClearDetail();xkLoaded=false;
+  document.getElementById('weekStatus').textContent='';
+  box.innerHTML='<div class="empty">同步中…</div>';
+  try{
+    const r=await fetch('/api/selected',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'});
+    const d=await r.json();
+    if(sequence!==weekSequence)return;
+    if(!d.ok||d.error)throw Error(d.error||'同步失败');
+    xkEvents=d.courses.map(c=>{
     /* kklxdm 必须带出来：dropXkCourse 的退课 body 要用它做板块鉴权，
        漏了就恒发空串 → 退课必然失败（见 MEMORY 退课硬约束第 3 条）。 */
     const times=xkParseTime(c.time);const clean=function(s){return String(s||'').replace(/<br\s*\/?>/gi,' ').replace(/\s+/g,' ').trim()};
     return {selection_term:d.term,selection_generation:d.generation,name:c.name||c.title||'',course_id:c.course_id||'',class_id:c.class_id||'',do_id:c.do_id||'',kklxdm:c.kklxdm||'',teacher:clean(c.teacher),place:clean(c.place||c.location),credit:c.credit||'',category:c.category||'',nature:c.nature||'',weeks:c.weeks||'',time:clean(c.time),times:times};
-  });xkLoaded=true;renderXkMini()}catch(e){box.innerHTML='<div class="empty">'+esc(e.message||'网络错误')+'</div>'}}
-function xkColor(i){const pal=['#2563eb','#7c3aed','#db2777','#ea580c','#059669','#0891b2','#4f46e5','#ca8a04'];return pal[i%pal.length]}
-function renderXkMini(){const c=document.getElementById('xkMiniTable');const days=['一','二','三','四','五','六','日'];let h='<table class="xk-mini-table"><thead><tr><th>节次</th>';for(let d=1;d<=7;d++)h+='<th>周'+days[d-1]+'</th>';h+='</tr></thead><tbody>';
-  /* 每格记录「课程下标 → 该格覆盖的节次范围」。同一门课可能有多段（周二+周五），
-     旧实现用 break 只取第一个匹配的段，导致第二段所在的列永远画不出格子。
-     现在按 (day,period) 逐格累积，用 map 天然去重合并。 */
-  const grid={};for(let d=1;d<=7;d++){grid[d]={};for(let p=1;p<=12;p++)grid[d][p]={}}
-  const unscheduled=[];
-  for(let i=0;i<xkEvents.length;i++){const ev=xkEvents[i];
-    if(!ev.times||!ev.times.length){unscheduled.push(i);continue}
-    for(const t of ev.times){const d=t.day||0;if(d<1||d>7)continue;
-      const s=Math.min(Math.max(t.period_start||1,1),12),e=Math.min(Math.max(t.period_end||s,s),12);
-      for(let p=s;p<=e;p++){const cell=grid[d][p];if(!cell[i]||cell[i][0]>s)cell[i]=[s,e]}}}
-  const placed={};
-  for(let p=1;p<=12;p++){h+='<tr><th>'+p+'</th>';
-    for(let d=1;d<=7;d++){if(placed[d+'-'+p])continue;
-      const cell=grid[d][p];const idxs=Object.keys(cell).map(Number);
-      if(!idxs.length){h+='<td></td>';continue}
-      const i=idxs[0],ev=xkEvents[i],rng=cell[i],s=rng[0],e=rng[1];
-      const span=Math.max(1,e-s+1);
-      /* 只标记本课程自己占用的格子；同格若有其他课程冲突，冲突课在下一行另行落格，
-         不再像旧实现那样把整块区域无条件标记为已占用（会吞掉并排课）。 */
-      for(let q=s;q<=e;q++)placed[d+'-'+q]=true;
-      h+='<td rowspan="'+span+'"><div class="xk-bar" style="background:'+xkColor(i)+'" onclick="xkShowDetail('+i+')"><div class="xk-n">'+esc(ev.name||'?')+'</div>'+(ev.teacher?'<div class="xk-m">'+esc(ev.teacher)+'</div>':'')+'</div></td>'}
-    h+='</tr>'}
-  h+='</tbody></table>';
-  /* 未排课课程（sksj='--'）不进网格，但也不能像旧实现那样静默消失——
-     只在网格下方给一条计数提示，点开可查看。 */
-  if(unscheduled.length){h+='<div class="xk-unsched">⚠️ 另有 '+unscheduled.length+' 门课程教务未排时间：'+unscheduled.map(function(i){return '<a onclick="xkShowDetail('+i+')">'+esc(xkEvents[i].name||'未命名')+'</a>'}).join('、')+'</div>'}
-  c.innerHTML=h;
-  if(!xkEvents.length){c.innerHTML='<div class="empty">暂无已选课程</div>'}}
+    });xkLoaded=true;renderXkMini();
+  }catch(e){if(sequence===weekSequence)box.innerHTML='<div class="empty">'+esc(e.message||'网络错误')+'</div>'}
+}
 function xkShowDetail(i){const ev=xkEvents[i];if(!ev){return}xkSel=i;const d=document.getElementById('xkCourseDetail');let h='<div class="xk-d-name">'+esc(ev.name||'未命名课程')+'</div>';const meta=[];if(ev.time)meta.push('时间：'+esc(ev.time));if(ev.place)meta.push('地点：'+esc(ev.place));if(ev.teacher)meta.push('教师：'+esc(ev.teacher));if(ev.credit)meta.push('学分：'+esc(ev.credit));if(ev.nature)meta.push('性质：'+esc(ev.nature));if(ev.category)meta.push('类别：'+esc(ev.category));if(ev.course_id)meta.push('课程号：'+esc(ev.course_id));if(meta.length)h+='<div class="xk-d-meta">'+meta.join('<br>')+'</div>';h+='<div class="row"><button class="btn btn-red" onclick="dropXkCourse()">退选</button><button class="btn btn-out" onclick="xkClearDetail()">关闭</button></div>';d.innerHTML=h}
 function xkClearDetail(){xkSel=null;document.getElementById('xkCourseDetail').innerHTML=''}
 async function dropXkCourse(){const ev=xkSel!=null?xkEvents[xkSel]:null;if(!ev){return}if(!ev.course_id||!ev.do_id){alert('该课程缺少退选标识，请先同步 API');return}try{const r=await fetch('/api/course/drop',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({course_id:ev.course_id,jxb_ids:ev.do_id,kklxdm:ev.kklxdm||'',...ev.selection_term,generation:ev.selection_generation})});const d=await r.json();if(d.ok){logAdd('退选成功：'+ev.name);xkEvents.splice(xkSel,1);xkSel=null;renderXkMini();xkClearDetail();doSearch()}else{alert(d.message||'退选失败')}}catch(e){alert(e.message)}}
-function toggleXkPanel(){const dual=document.getElementById('xkSchedulePanel').parentElement;xkCollapsed=!xkCollapsed;dual.classList.toggle('xk-collapsed',xkCollapsed);const btn=document.getElementById('xkPanelToggle');if(btn)btn.textContent=xkCollapsed?'展开':'收起'}
+function toggleXkPanel(){
+  xkCollapsed=!xkCollapsed;
+  document.querySelector('.dual').classList.toggle('xk-collapsed',xkCollapsed);
+  const btn=document.getElementById('xkPanelToggle');
+  btn.textContent=xkCollapsed?'展开':'收起';
+  btn.setAttribute('aria-expanded',String(!xkCollapsed));
+}
 
 async function loadScores(){const c=document.getElementById('scoreList');c.innerHTML='<div class="exam-empty">⏳ 加载中...</div>';try{const r=await fetch('/api/scores',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({xnm:document.getElementById('scXn').value,xqm:document.querySelector('input[name="scXq"]:checked').value})});const d=await r.json();if(!d.ok){c.innerHTML='<div class="exam-empty">'+esc(d.error||'加载失败')+'</div>';return}const items=d.scores||[];if(!items.length){c.innerHTML='<div class="exam-empty">📊 当前学期暂无成绩</div>';return}const colors=['#7c6cf0','#22b8cf','#f06595','#fab005','#51cf66','#ff922b'];c.innerHTML=items.map((it,idx)=>{const name=examVal(it,['kcmc','课程名称']);const score=examVal(it,['bfzcj','cj','yscj','成绩']);const credit=examVal(it,['xf','学分']);const jd=examVal(it,['jd','绩点']);const nature=examVal(it,['kcxzmc','课程性质']);const cat=examVal(it,['kclbmc','课程类别']);const teacher=examVal(it,['jsxm','任课教师']);const college=examVal(it,['jgmc','开课学院']);const method=examVal(it,['khfsmc','khfs','考核方式']);const remark=examVal(it,['bz','成绩备注']);const sg=scoreGrade(score);let h='<div class="exam-card" style="--bar:'+colors[idx%colors.length]+'">';h+='<div class="exam-head"><div><div class="exam-title">'+esc(name||'未命名课程')+'</div>'+(nature||cat?'<div class="exam-sub">'+esc(nature||cat)+(method?' · '+esc(method):'')+'</div>':'')+'</div><div>'+(score?'<div class="score-num">'+esc(score)+'</div>':'')+(sg.t?'<span class="score-grade '+sg.g+'">'+esc(sg.t)+'</span>':'')+'</div></div>';const meta=[];if(credit)meta.push('<span>⭐ '+esc(credit)+'学分</span>');if(jd)meta.push('<span>📈 绩点 '+esc(jd)+'</span>');if(teacher)meta.push('<span>👨‍🏫 '+esc(teacher)+'</span>');if(college)meta.push('<span>🏛️ '+esc(college)+'</span>');if(remark)meta.push('<span>💬 '+esc(remark)+'</span>');if(meta.length)h+='<div class="exam-meta">'+meta.join('')+'</div>';h+='</div>';return h}).join('')}catch(e){c.innerHTML='<div class="exam-empty">'+esc(e.message||'网络错误')+'</div>'}}
 
@@ -1351,7 +1326,8 @@ function initPlanner(){
 window.addEventListener('DOMContentLoaded',initPlanner);
 
 </script>
-
+{% include 'week.html' %}
+{% include 'focus.html' %}
 </body>
 
 </html>

@@ -1050,6 +1050,15 @@ class ClassCacheEnrichTests(unittest.TestCase):
 
 
 class LocalCatalogTests(unittest.TestCase):
+    def test_workspace_renders_without_login(self):
+        import app
+        client = app.app.test_client()
+        for path in ('/', '/?offline=1'):
+            with self.subTest(path=path):
+                response = client.get(path)
+                self.assertEqual(response.status_code, 200)
+                self.assertEqual(response.mimetype, 'text/html')
+
     def test_offline_catalog_only_serves_public_course_fields(self):
         from pathlib import Path
         from unittest.mock import patch
