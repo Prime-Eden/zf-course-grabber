@@ -1,13 +1,17 @@
 <style>
 body:has(#focusDialog[open]){overflow:hidden}
-#focusDialog{width:100%;height:100dvh;max-width:none;max-height:none;border:none;border-radius:0;background:radial-gradient(ellipse at 15% 0%,var(--brand-soft),transparent 60%),var(--bg)}
+#focusDialog{width:100%;height:100dvh;max-width:none;max-height:none;border:none;border-radius:0;background:var(--bg);font-family:var(--font);opacity:0;transform:translateY(6px);transition:opacity .16s ease-out,transform .16s ease-out,display .16s allow-discrete,overlay .16s allow-discrete}
+#focusDialog[open]{opacity:1;transform:none}
+@starting-style{#focusDialog[open]{opacity:0;transform:translateY(6px)}}
 .fc-shell{width:min(1440px,100%);margin:auto;padding:0 clamp(16px,4vw,64px) 32px}
 .fc-header,.fc-row,.fc-actions,.fc-heading{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
 .fc-header{position:sticky;top:0;z-index:3;background:var(--bg);padding:16px 0;box-shadow:0 0 0 100vmax var(--bg);clip-path:inset(0 -100vmax);border-bottom:1px solid var(--border)}
-.fc-header h2{font-size:16px;font-weight:600}
+.fc-header h2{font-size:16px;font-weight:600;letter-spacing:-.02em;display:flex;align-items:center}
 .fc-header h2 span{color:var(--brand);margin-right:8px}
 .fc-actions{margin-left:auto}
 .fc-actions button{min-height:36px;padding-inline:16px;font-size:14px}
+.fc-actions button:focus-visible{outline:2px solid var(--brand);outline-offset:3px}
+.fc-actions button:active:not(:disabled){transform:translateY(1px)}
 .fc-heading{justify-content:space-between;margin:32px 0}
 #focusMode{font-size:clamp(24px,2.5vw,36px);font-weight:600;line-height:1.3}
 .fc-stamp,.fc-meta,.fc-note{color:var(--text-2);font-size:13px;line-height:1.6}
@@ -16,25 +20,41 @@ body:has(#focusDialog[open]){overflow:hidden}
 .fc-main{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.35fr);gap:clamp(20px,3vw,48px);align-items:start}
 .fc-main>*{min-width:0}
 .fc-summary{display:flex;gap:24px;margin-bottom:16px}
-.fc-summary strong{display:block;font-size:28px;color:var(--text)}
+.fc-summary strong{display:block;font:500 28px/1.4 var(--mono);font-variant-numeric:tabular-nums;color:var(--text)}
 .fc-summary div:nth-child(2) strong{color:var(--brand)}
 .fc-summary div:last-child strong{color:var(--ok)}
 .fc-strip{display:flex;gap:4px;margin-bottom:28px}
-.fc-strip i{height:5px;border-radius:3px;flex:1;background:var(--border-strong)}
+.fc-strip i{height:4px;border-radius:2px;flex:1;background:var(--border-strong);transition:background-color .16s ease-out}
 .fc-strip [data-status=running]{background:var(--brand)}
 .fc-strip [data-status=success]{background:var(--ok)}
 .fc-strip [data-status=failed]{background:var(--err)}
 .fc-row{justify-content:space-between;flex-wrap:nowrap}
 .fc-row h3{font-size:15px}
 .fc-row button{display:none}
-.fc-list{list-style:none;margin-top:8px}
+.fc-list{list-style:none;margin:8px 0 0;padding:0}
 .fc-task,.fc-empty{padding:16px 0;border-top:1px solid var(--border);overflow-wrap:anywhere}
-.fc-name{font-size:17px;font-weight:600;min-width:0}
-.fc-tag{font-size:13px;color:var(--text-2);white-space:nowrap}
+.fc-task{position:relative;padding-left:14px}
+.fc-task::before{content:"";position:absolute;left:0;top:23px;width:4px;height:12px;border-radius:2px;background:var(--border-strong);transition:background-color .16s ease-out}
+.fc-task[data-status=running]::before{background:var(--brand)}
+.fc-task[data-status=success]::before{background:var(--ok)}
+.fc-task[data-status=failed]::before,.fc-task[data-status=unknown]::before,.fc-task[data-status=verification]::before{background:var(--err)}
+.fc-name{font-size:15px;font-weight:600;line-height:1.5;min-width:0;margin:0}
+.fc-tag{font-size:12px;line-height:1.5;color:var(--text-2);white-space:nowrap;flex-shrink:0}
 .fc-tag[data-status=running]{color:var(--brand)}
 .fc-tag[data-status=success]{color:var(--ok)}
 .fc-tag[data-status=failed],#focusStopMessage{color:var(--err)}
+.fc-tag[data-status=unknown],.fc-tag[data-status=verification]{color:var(--err)}
+.fc-tag[data-status=cooldown]{color:var(--brand)}
+.fc-strip [data-status=unknown],.fc-strip [data-status=verification]{background:var(--err)}
+.fc-strip [data-status=cooldown],.fc-task[data-status=cooldown]::before{background:var(--brand)}
 .fc-meta,.fc-message{margin-top:6px}
+.fc-meta{font-size:12px;font-variant-numeric:tabular-nums}
+.fc-message{font-size:13px;line-height:1.6}
+#focusStopMessage{margin:0;font-size:13px;line-height:1.6}
+#focusStopMessage:not(:empty){padding-top:12px}
+#focusDialog[data-stopping=true] #focusStop{cursor:wait}
+@media(hover:hover) and (pointer:fine){#focusDialog .fc-actions button:not(:disabled):hover{background:var(--brand-soft)}}
+@media(prefers-reduced-motion:reduce){#focusDialog{transition:none;transform:none}#focusDialog .fc-strip i,#focusDialog .fc-task::before{transition:none}#focusDialog .fc-actions button:active{transform:none}}
 #focusWeek .panel{box-shadow:var(--shadow-hover)}
 #focusWeek #xkPanelToggle{display:none}
 #focusWeek .week-grid{grid-auto-rows:minmax(36px,auto)}
@@ -49,6 +69,8 @@ body:has(#focusDialog[open]){overflow:hidden}
   .fc-summary{justify-content:space-between}
   .fc-header h2 span{display:none}
   .fc-task{padding:12px 0}
+  .fc-task{padding-left:14px}
+  .fc-task::before{top:18px}
   .fc-row button{display:block;min-height:40px}
   .fc-strip{margin-bottom:20px}
   #focusWeek{scroll-margin-top:100px}
@@ -89,6 +111,12 @@ body:has(#focusDialog[open]){overflow:hidden}
   const dialog = document.getElementById('focusDialog');
   const find = id => dialog.querySelector('#' + id);
   let stopping = false;
+  const taskNodes = new Map();
+  const empty = element('li', 'fc-empty', '暂无计划任务，请回工作台添加。');
+  function updateText(node, value) {
+    const text = String(value);
+    if (node.textContent !== text) node.textContent = text;
+  }
   const labels = {idle:'待启动', running:'运行中', success:'已成功', failed:'失败', stopped:'已停止', cooldown:'冷却中', verification:'需验证', unknown:'结果未知'};
   function element(tag, className, text) {
     const node = document.createElement(tag);
@@ -101,36 +129,64 @@ body:has(#focusDialog[open]){overflow:hidden}
     const items = tasks;
     const active = monitoring;
     const running = items.filter(task => task.status === 'running').length;
-    find('focusTerm').textContent=displayedPlan ? termLabel(displayedPlan) : '';
-    find('focusMode').textContent = stopping ? '正在请求停止' : syncFailed ? '同步失败 · 显示上次状态' : active ? (running ? '任务运行中' : '监控已开启 · 暂无运行任务') : '监控未运行';
-    find('focusTotal').textContent = items.length;
-    find('focusRunning').textContent = running;
-    find('focusSuccess').textContent = items.filter(task => task.status === 'success').length;
+    dialog.dataset.stopping = String(stopping);
+    updateText(find('focusTerm'), displayedPlan ? termLabel(displayedPlan) : '');
+    updateText(find('focusMode'), stopping ? '正在请求停止' : syncFailed ? '同步失败 · 显示上次状态' : active ? (running ? '任务运行中' : '监控已开启 · 暂无运行任务') : '监控未运行');
+    updateText(find('focusTotal'), items.length);
+    updateText(find('focusRunning'), running);
+    updateText(find('focusSuccess'), items.filter(task => task.status === 'success').length);
     find('focusTime').textContent = lastSync ? lastSync.toLocaleTimeString('zh-CN', {hour12:false}) : '尚未同步';
     find('focusDate').textContent = lastSync ? lastSync.toLocaleDateString('zh-CN', {year:'numeric', month:'long', day:'numeric', weekday:'short'}) : '';
     find('focusStop').disabled = stopping || !active;
+    updateText(find('focusStop'), stopping ? '正在停止…' : '停止全部');
     const list = find('focusTasks');
-    const fragment = document.createDocumentFragment();
-    const strip = document.createDocumentFragment();
+    const strip = find('focusStrip');
+    const present = new Set();
+    let previousItem = null;
+    let previousSegment = null;
     items.forEach(task => {
-      const segment = element('i','','');
-      segment.dataset.status = task.status;
-      strip.append(segment);
-      const item = element('li', 'fc-task', '');
-      const row = element('div', 'fc-row', '');
-      const badge = element('span', 'fc-tag', labels[task.status] || '状态未识别');
-      badge.dataset.status = task.status;
-      row.append(element('p', 'fc-name', task.course_name || task.course_id || '课程名称未提供'), badge);
+      const key = task.task_id || task.course_id;
+      present.add(key);
+      let nodes = taskNodes.get(key);
+      if (!nodes) {
+        const item = element('li', 'fc-task', '');
+        const row = element('div', 'fc-row', '');
+        nodes = {item, segment:element('i','',''), name:element('p','fc-name',''), badge:element('span','fc-tag',''), meta:element('p','fc-meta',''), message:element('p','fc-message',''), result:element('p','fc-meta','')};
+        row.append(nodes.name, nodes.badge);
+        item.append(row, nodes.meta, nodes.message, nodes.result);
+        taskNodes.set(key, nodes);
+      }
+      const {item, segment, name, badge, meta, message, result} = nodes;
+      if (item.dataset.status !== task.status) {
+        item.dataset.status = badge.dataset.status = segment.dataset.status = task.status;
+      }
+      updateText(name, task.course_name || task.course_id || '课程名称未提供');
+      updateText(badge, labels[task.status] || '状态未识别');
+      segment.title = (task.course_name || task.course_id || '课程') + ' · ' + badge.textContent;
       const checked = task.attempts && task.last_checked_at > 0 ? new Date(task.last_checked_at * 1000) : null;
       const time = checked && !Number.isNaN(checked.getTime()) ? checked.toLocaleTimeString('zh-CN', {hour12:false}) : '未提供';
-      item.append(row, element('p', 'fc-meta', '尝试 ' + (task.attempts ?? '—') + ' 次 · 最近检查 ' + time));
-      if (task.last_msg) item.append(element('p', 'fc-message', task.last_msg));
-      if (task.last_result && task.last_result !== task.last_msg) item.append(element('p', 'fc-meta', task.last_result));
-      fragment.append(item);
+      updateText(meta, '尝试 ' + (task.attempts ?? '—') + ' 次 · 最近检查 ' + time);
+      updateText(message, task.last_msg || '');
+      message.hidden = !task.last_msg;
+      const resultText = task.last_result && task.last_result !== task.last_msg ? task.last_result : '';
+      updateText(result, resultText);
+      result.hidden = !resultText;
+      const nextItem = previousItem ? previousItem.nextSibling : list.firstChild;
+      if (nextItem !== item) list.insertBefore(item, nextItem);
+      const nextSegment = previousSegment ? previousSegment.nextSibling : strip.firstChild;
+      if (nextSegment !== segment) strip.insertBefore(segment, nextSegment);
+      previousItem = item;
+      previousSegment = segment;
     });
-    if (!items.length) fragment.append(element('li', 'fc-empty', '暂无计划任务，请回工作台添加。'));
-    list.replaceChildren(fragment);
-    find('focusStrip').replaceChildren(strip);
+    for (const [key, nodes] of taskNodes) {
+      if (!present.has(key)) {
+        nodes.item.remove();
+        nodes.segment.remove();
+        taskNodes.delete(key);
+      }
+    }
+    if (!items.length && !empty.isConnected) list.append(empty);
+    if (items.length) empty.remove();
   };
   // 两个视图共用同一份课表和预留状态，退出后放回原位置。
   const week=document.getElementById('xkSchedulePanel');
