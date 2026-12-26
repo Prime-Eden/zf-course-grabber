@@ -383,6 +383,11 @@ class CourseManagerTaskTests(unittest.TestCase):
         grouped = RawCourseManager._group_by_course(rows)
         self.assertEqual(grouped[0]['course_code'], 'F08072,A08081')
         self.assertEqual([r['id'] for r in search(grouped, 'a08081')], ['course-a', 'course-b'])
+        mgr = CourseManager(FakeSession({}))
+        mgr._get_block_rows = lambda *a, **kw: (rows, '')
+        result = mgr.search_courses(keyword='F08072')
+        self.assertEqual(result['filtered_total'], 1)
+        self.assertEqual(result['courses'][0]['class_count'], 2)
 
     def test_enrich_courses_picks_class_with_most_remaining(self):
         """补齐时取「余量最多的班」作为课程汇总，并透出全部班级。"""
@@ -820,12 +825,16 @@ class CourseGroupTests(unittest.TestCase):
         from courses import course_group_of
         self.assertEqual(course_group_of('影视艺术鉴赏'), '美育类')
         self.assertEqual(course_group_of('创新创业基础'), '创新创业类')
+        self.assertEqual(course_group_of('精读《未来简史》'), '经典精读模块')
+        self.assertEqual(course_group_of('统计思维与数据分析基础'), '英才精练模块')
+        self.assertEqual(course_group_of('Python数据分析基础'), '英才精练模块')
 
     def test_group_lookup_tolerates_paren_suffix(self):
         """教务课程名常带括号后缀（双语/全英），去括号后仍要能匹配。"""
         from courses import course_group_of
         self.assertEqual(course_group_of('音乐欣赏（双语）'), '美育类')
         self.assertEqual(course_group_of('影视艺术鉴赏(全英)'), '美育类')
+        self.assertEqual(course_group_of('中国古代文学（二）'), '')
 
     def test_group_lookup_unknown_returns_empty(self):
         from courses import course_group_of
@@ -937,11 +946,7 @@ class EnrichKklxdmTests(unittest.TestCase):
 
 
 class ClassCacheEnrichTests(unittest.TestCase):
-    """2026-09-11 高峰期 UX 修复：班级列表 30s 缓存 + enrich 限流早停。
-
-    背景：详情/补齐路径逐门课打班级列表接口，高峰期页内 10 门连发
-    必触发教务限流（连续 >5 次被拒），表现为「容量不可查」。
-    """
+    """班级列表 30s 缓存和补齐遇限流早停。"""
 
     def _cls(self, jxb='J1', sel=50, cap=85):
         return {'do_jxb_id': jxb, 'jxb_id': jxb, 'jsxx': 'P07067/何延/无',

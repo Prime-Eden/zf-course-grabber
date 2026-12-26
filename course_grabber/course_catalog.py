@@ -31,7 +31,7 @@ def _load_course_groups():
 def course_group_of(name):
     """按课程名查所属课程组；查不到返回 ''。
 
-    教务课程名偶尔带括号后缀（如「影视鉴赏（双语）」），做去括号后二次匹配。
+    仅忽略授课语言后缀，保留「中国古代文学（二）」等分册标记。
     """
     if not name:
         return ''
@@ -39,7 +39,7 @@ def course_group_of(name):
     hit = g.get(name)
     if hit:
         return hit.get('group', '')
-    base = re.sub(r'[（(].*?[)）]', '', str(name)).strip()
+    base = re.sub(r'[（(](?:双语|全英|全英文)[)）]$', '', str(name)).strip()
     if base and base != name:
         hit = g.get(base)
         if hit:

@@ -781,7 +781,7 @@ async function doSearch(page,refresh){const sequence=++searchSequence;searchPage
   c.innerHTML='<div class="empty">查询中…</div>';try{
   // page_size:0 => 后端一次返回**全部**课程；此后翻页走本地切片（goPage），零请求。
   // 2026-09-14：原实现每次翻页都发请求，块缓存一过期就要重抓整板块（2~3 秒）。
-  const r=await fetch('/api/search',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({keyword:'',kklxdm:activeKklxdm,page:1,page_size:0,refresh:!!refresh,distinct:true,enrich:false})});const d=await r.json();if(sequence!==searchSequence)return;
+  const r=await fetch('/api/search',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({keyword:kw,kklxdm:activeKklxdm,page:1,page_size:0,refresh:!!refresh,distinct:true,enrich:false})});const d=await r.json();if(sequence!==searchSequence)return;
   if(d.ok===false){
     const message=d.message||d.error||await explainFailure('查询失败');
     if(sequence===searchSequence)c.innerHTML='<div class="empty">'+esc(message)+'</div>';
@@ -789,14 +789,6 @@ async function doSearch(page,refresh){const sequence=++searchSequence;searchPage
   }
   if(d.term)acceptSelectionTerm({...d.term,generation:d.generation});
   if(d.error&&!(d.courses&&d.courses.length)){c.innerHTML='<div class="empty">'+esc(d.error)+'</div>';return}
-  if(kw){
-    const query=kw.replaceAll('　',' ').toLowerCase();
-    d.courses=d.courses.filter(x=>[x.name,x.course_id,x.id,x.course_code,x.teacher,x.class_name,x.class_id,
-      ...(x.classes||[]).flatMap(cl=>[cl.class_name,cl.jxb_id,cl.teacher])]
-      .some(value=>String(value||'').replaceAll('　',' ').toLowerCase().includes(query)));
-    d.keyword=kw;
-    d.filtered_total=d.courses.length;
-  }
   renderResults(d);
 }catch(e){if(sequence===searchSequence)c.innerHTML='<div class="empty">'+esc(e.message||'网络错误')+'</div>'}}
 
@@ -859,7 +851,7 @@ c.innerHTML=head+courses.map((co,i)=>{const cid=co.course_id||co.id;
   // 收进 title（悬停可见），避免一行堆满次要信息（2026-09-14 用户反馈）
   const meta=(co.location?'地点：'+co.location+'  ':'')+(co.credit?'学分：'+co.credit+'  ':'')
     +(hasDet&&cap?'已选 '+sel+'/'+cap+'  ':'')+(co.class_count?co.class_count+' 个教学班':'');
-  return'<div class="course-row"><div class="course-item" title="'+esc(cid)+(meta?' | '+esc(meta):'')+'"><div><div class="c-name">'+esc(co.name||'')+'</div>'
+  return'<div class="course-row"><div class="course-item" title="'+esc(co.course_code||cid)+(meta?' | '+esc(meta):'')+'"><div><div class="c-name">'+esc(co.name||'')+'</div>'
     +'<div class="c-meta">'+(co.teacher?'<span>'+esc(co.teacher)+'</span>':'')+(co.time?'<span>'+esc(co.time)+'</span>':'')+(co.group?'<span class="tag tag-info">'+esc(co.group)+'</span>':'')+stateTag+'</div></div>'
     +'<div class="c-actions">'
     // 未入队时只给「选班并加入抢课」：点开班级列表后选具体班级（或一键自动挑有余量的班），
@@ -1215,7 +1207,9 @@ function initPlanner(){
       const {course_id,name,block,block_name,course_codes=''}=row||{};
       if(![course_id,name,block,block_name,course_codes].every(v=>typeof v==='string')||
          !course_id.trim()||!name.trim()||!block.trim()||rows.has(course_id))throw Error('课程字段不完整或 ID 重复');
-      rows.set(course_id,{course_id,name,block,block_name,course_codes});
+      const group=typeof row.group==='string'?row.group:'';
+      const class_count=Number.isInteger(row.class_count)&&row.class_count>0?row.class_count:null;
+      rows.set(course_id,{course_id,name,block,block_name,course_codes,group,class_count});
     }
     return rows;
   }
@@ -1239,9 +1233,10 @@ function initPlanner(){
     }
     const term=query.value.trim().toLowerCase();
     const results=rows.filter(x=>(!block.value||block.value===x.block)&&
-      [x.name,x.course_codes,x.course_id].some(s=>s.toLowerCase().includes(term)));
+      [x.name,x.course_codes,x.course_id,x.group].some(s=>s.toLowerCase().includes(term)));
     list.innerHTML=results.map(x=>'<label><input type="checkbox" '+(picks.has(x.course_id)?'checked':'')+
-      '><span>'+esc(x.name)+'<small>'+esc([x.block_name,x.course_codes,'ID '+x.course_id].filter(Boolean).join(' · '))+
+      '><span>'+esc(x.name)+'<small>'+esc([x.course_codes||x.course_id,x.block_name,x.group,
+        x.class_count?x.class_count+' 个班':''].filter(Boolean).join(' · '))+
       '</small></span></label>').join('');
     if(!results.length)list.textContent=rows.length?'没有匹配的课程':only.checked?'暂无候选':'请选择 preselect_catalog.json';
     list.onchange=e=>{
@@ -1288,7 +1283,7 @@ function initPlanner(){
     }catch{el('pickWarning').textContent='无法恢复本地候选，请检查浏览器存储。'}
     only.checked=picks.size>0;
     render(true);
-    if(!direct)load();
+    load();
   }
   el('openPlanner').onclick=el('openPlannerMain').onclick=open;
   el('closePlanner').onclick=()=>dialog.close();
@@ -1307,8 +1302,10 @@ function initPlanner(){
     setTimeout(()=>URL.revokeObjectURL(a.href),1000);
   };
   if(direct){
+    document.title='离线挑课 · 选课助手';
     el('loginSec').classList.add('hidden');
-    el('closePlanner').textContent='返回登录';
+    el('closePlanner').textContent='进入登录页';
+    dialog.oncancel=e=>e.preventDefault();
     dialog.onclose=()=>location.replace(location.pathname);
     open();
   }else boot();

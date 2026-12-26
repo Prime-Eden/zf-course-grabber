@@ -91,8 +91,6 @@ BLOCK_CACHE_TTL = 900      # 块缓存 15 分钟：选课期内课程列表几�
                            # 原 300s 太短，翻页/重查常撞上"整板块重抓"（2~3 秒卡顿）
 SEARCH_PAGE_SIZE = 10     # 自研分页默认每页课程数（distinct 聚合后计数）
 # 班级列表缓存：详情/补齐用（use_cache=True），监控热路径不缓存保持实时。
-# 高峰期页内 10 门课连发 10 个班级请求必触发教务限流（连续 >5 次被拒），
-# 缓存 + 限流早停是「容量不可查」的解药。
 CLASS_CACHE_TTL = 30
 
 # 说明：rwlx/xklc 默认值取自 VanceCoursePro 的成功抓包（HAR），是"请求"参数。
@@ -384,7 +382,6 @@ class CourseManager:
         self._block_ts = {}
         # 班级列表缓存 {(course_id, xnm, xqm, kklxdm): {'data':..., 'ts':...}}
         # 仅 use_cache=True 的调用方（详情/补齐）读写；监控热路径不缓存保持实时。
-        # 高峰期页内 10 门课连发 10 个班级请求必触发教务限流（连续 >5 次被拒）。
         self._class_cache = {}
 
     def _now(self):
@@ -1033,11 +1030,18 @@ class CourseManager:
 
         # 本地关键词过滤（教务侧不生效，此步是唯一真正起作用的过滤）
         if keyword:
-            rows = self._filter_courses_by_keyword(rows, keyword)
+            matches = self._filter_courses_by_keyword(rows, keyword)
+            if distinct:
+                # 同门课程可有多个公开课号。命中一个班时仍展示这门课的全部班级。
+                ids = {row['course_id'] for row in matches}
+                rows = [row for row in rows if row['course_id'] in ids]
+            else:
+                rows = matches
             result["keyword"] = keyword
-            result["filtered_total"] = len(rows)
 
         courses = self._group_by_course(rows) if distinct else rows
+        if keyword:
+            result["filtered_total"] = len(courses)
 
         # 自研分页：聚合后的条数本地可知，直接切片并回传分页元信息。
         # page_size==0 => 返回**全部**课程（前端本地切页 → 翻页零请求）。
@@ -1063,8 +1067,7 @@ class CourseManager:
 
         # 补齐班级信息（教师/时间/地点/余量）——只补当前页，enrich_courses
         # 内部自带 LIMITED_ENRICH_MAX 上限与限流闸门。
-        # ⚠️ 全量模式（page_size==0）**绝不** enrich：100 门逐个查班级列表必被限流；
-        # 余量由前端按当前页异步补（enrichCurrentPage）。
+        # 全量模式仅展示列表，页面展开单门时再查询详情。
         if enrich and page_rows and page_size != 0:
             ids = [c["course_id"] for c in page_rows]
             # 每门课用**自己的板块码**查班级列表：通识选修课在板块 10，
@@ -1661,11 +1664,9 @@ class CourseManager:
         """批量补齐课程的班级信息（教师 / 时间 / 地点 / 余量）。
 
         课程列表接口不含这些字段（见 _parse_list 注释），必须逐门课查班级列表。
-        教务限流严格（连续 >5 次请求会被拒），因此：
           - 走 _xk_req 的闸门（并发上限 + 最小间隔）
           - 走 30s 班级缓存（2026-09-11：翻页回来 / 重复补齐不再重复打教务）
           - 限流/会话失效/访问被拒**立即早停**：剩余课程直接标 error 不再发请求，
-            避免火上浇油（此前 10 门连发必触发限流，表现为「容量不可查」）
           - 默认最多补 LIMITED_ENRICH_MAX 门，避免一次拖太久
           - 单门失败不影响其余（返回 error 字段）
 

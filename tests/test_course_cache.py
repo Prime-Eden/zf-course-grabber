@@ -8,7 +8,7 @@ from unittest.mock import Mock, patch
 sys.path.insert(0, 'course_grabber')
 
 import course_cache as cache
-from courses import CourseManager, XK_DISPLAY
+from courses import CourseManager, XK_DISPLAY, XK_HEAD
 
 
 class CourseCacheTests(unittest.TestCase):
@@ -32,6 +32,9 @@ class CourseCacheTests(unittest.TestCase):
         windows = Mock(side_effect=[window, {'tmpList': [], 'flag': '1'}])
 
         def request(path, **kwargs):
+            if path.startswith(XK_HEAD):
+                return ('<input type="hidden" name="rwlx" value="1">'
+                        '<input type="hidden" name="xklc" value="1">')
             return windows() if path.startswith(XK_DISPLAY) else page
 
         session = Mock(student_info={})
