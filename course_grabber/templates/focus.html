@@ -75,8 +75,74 @@ body:has(#focusDialog[open]){overflow:hidden}
   .fc-strip{margin-bottom:20px}
   #focusWeek{scroll-margin-top:100px}
 }
+/* 光影层不接收交互，任务和课表始终位于其上方。 */
+#focusDialog{--fc-blue:#528bff;--fc-violet:#9868ed;--fc-cyan:#25b8d0;background:radial-gradient(ellipse at 0% 0%,color-mix(in srgb,var(--fc-blue) 12%,transparent),transparent 55%),radial-gradient(ellipse at 100% 55%,color-mix(in srgb,var(--fc-violet) 9%,transparent),transparent 60%),var(--bg);isolation:isolate}
+#focusDialog .fc-flow{position:fixed;inset:0;z-index:-1;pointer-events:none;overflow:hidden;contain:strict}
+#focusDialog .fc-flow svg{position:absolute;inset:0;width:100%;height:100%;opacity:.55}
+#focusDialog .fc-flow path{fill:none;stroke:url(#focusFlowColor);stroke-width:1;vector-effect:non-scaling-stroke}
+#focusDialog .fc-flow .fc-stream{stroke-width:2;stroke-dasharray:100 1300;stroke-linecap:round;opacity:0}
+#focusDialog[open] .fc-flow .fc-stream{opacity:.8;animation:focusFlowTravel 14s linear infinite}
+#focusDialog[open] .fc-flow .fc-stream:nth-last-child(2){animation-delay:-5s}
+#focusDialog .fc-flow::before,#focusDialog .fc-flow::after{content:"";position:absolute;width:min(65vw,760px);aspect-ratio:1;border-radius:50%;filter:blur(70px);opacity:.12;background:radial-gradient(circle,var(--fc-blue),transparent 65%);top:-35%;right:-12%}
+#focusDialog .fc-flow::after{top:35%;right:40%;background:radial-gradient(circle,var(--fc-violet),transparent 65%);opacity:.08}
+#focusDialog[open] .fc-flow::before{animation:focusLightDrift 18s ease-in-out infinite alternate}
+#focusDialog .fc-header{background:color-mix(in srgb,var(--bg) 82%,transparent);backdrop-filter:blur(24px) saturate(140%);box-shadow:none;clip-path:none}
+#focusDialog .fc-header::after{content:"";position:absolute;left:0;right:0;bottom:-1px;height:1px;background:linear-gradient(90deg,var(--fc-blue),var(--fc-violet) 45%,var(--fc-cyan));opacity:.65}
+#focusDialog .fc-header h2 span{background:linear-gradient(120deg,var(--brand),var(--fc-violet));background-clip:text;color:transparent}
+#focusDialog .fc-heading{padding:20px 0 24px;border-bottom:1px solid color-mix(in srgb,var(--fc-blue) 22%,var(--border));margin-bottom:28px}
+#focusDialog #focusMode{letter-spacing:-.035em;text-wrap:balance}
+#focusDialog .fc-stamp{padding:10px 16px;border-left:2px solid color-mix(in srgb,var(--fc-cyan) 60%,var(--border));background:linear-gradient(90deg,color-mix(in srgb,var(--fc-cyan) 7%,transparent),transparent);border-radius:0 10px 10px 0}
+#focusDialog .fc-summary{padding:16px 0 20px;gap:28px}
+#focusDialog .fc-summary div{flex:1}
+#focusDialog .fc-summary strong{font-size:32px;letter-spacing:-.05em}
+#focusDialog .fc-strip{gap:5px}
+#focusDialog .fc-strip i{height:6px}
+#focusDialog .fc-strip [data-status=running]{background:linear-gradient(90deg,var(--fc-blue),var(--fc-cyan));box-shadow:0 2px 12px color-mix(in srgb,var(--fc-blue) 25%,transparent)}
+#focusDialog .fc-task{padding:18px 12px 18px 18px;background:linear-gradient(100deg,color-mix(in srgb,var(--surface) 70%,transparent),transparent);border-top-color:color-mix(in srgb,var(--fc-blue) 12%,var(--border));transition:background-color .18s ease,box-shadow .18s ease}
+#focusDialog .fc-task::before{top:23px;height:14px}
+#focusDialog .fc-task[data-status=running]::before{background:linear-gradient(var(--fc-blue),var(--fc-cyan));box-shadow:0 0 10px color-mix(in srgb,var(--fc-blue) 35%,transparent)}
+#focusDialog .fc-tag{padding:3px 8px;border-radius:6px;background:color-mix(in srgb,var(--text-2) 8%,transparent)}
+#focusDialog .fc-tag[data-status=running]{background:color-mix(in srgb,var(--brand) 12%,transparent)}
+#focusDialog .fc-tag[data-status=success]{background:color-mix(in srgb,var(--ok) 10%,transparent)}
+#focusDialog .fc-tag[data-status=failed],#focusDialog .fc-tag[data-status=unknown],#focusDialog .fc-tag[data-status=verification]{background:color-mix(in srgb,var(--err) 10%,transparent)}
+#focusDialog .fc-actions button{box-shadow:0 2px 8px color-mix(in srgb,var(--text) 5%,transparent);transition:background-color .18s ease,box-shadow .18s ease,transform .18s ease}
+#focusDialog #focusClose{border-color:color-mix(in srgb,var(--brand) 35%,var(--border));background:linear-gradient(135deg,color-mix(in srgb,var(--brand) 12%,var(--surface)),var(--surface))}
+#focusDialog #focusStopMessage:not(:empty){padding:10px 12px;margin-top:12px;border-left:2px solid var(--err);background:color-mix(in srgb,var(--err) 6%,transparent)}
+#focusDialog[open] .fc-heading{animation:focusContentEnter .4s ease-out both}
+#focusDialog[open] .fc-summary{animation:focusContentEnter .45s .04s ease-out both}
+@keyframes focusFlowTravel{from{stroke-dashoffset:1400}to{stroke-dashoffset:0}}
+@keyframes focusLightDrift{to{transform:translate(-12%,18%) scale(1.08)}}
+@keyframes focusContentEnter{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:none}}
+@media(hover:hover) and (pointer:fine){
+  #focusDialog .fc-task:hover{background-color:color-mix(in srgb,var(--fc-blue) 5%,transparent);box-shadow:inset 2px 0 color-mix(in srgb,var(--fc-blue) 45%,transparent)}
+  #focusDialog .fc-actions button:not(:disabled):hover{transform:translateY(-1px);box-shadow:0 4px 16px color-mix(in srgb,var(--fc-blue) 14%,transparent)}
+}
+@media(max-width:920px){
+  #focusDialog .fc-heading{padding:12px 0 18px;gap:18px}
+  #focusDialog .fc-stamp{padding:4px 12px}
+  #focusDialog .fc-summary{gap:12px;padding:8px 0 16px}
+  #focusDialog .fc-summary strong{font-size:28px}
+  #focusDialog .fc-flow svg{width:180%;left:-40%;opacity:.3}
+  #focusDialog .fc-flow::before,#focusDialog .fc-flow::after{filter:blur(40px)}
+}
+#focusDialog:not([open]) *,#focusDialog:not([open]) *::before,#focusDialog:not([open]) *::after{animation:none!important}
+@media(prefers-reduced-motion:reduce){
+  #focusDialog *,#focusDialog *::before,#focusDialog *::after{animation:none!important;transition:none!important}
+  #focusDialog .fc-flow .fc-stream{opacity:0}
+  #focusDialog .fc-actions button:not(:disabled):hover{transform:none}
+}
 </style>
 <dialog id="focusDialog" aria-labelledby="focusTitle">
+  <div class="fc-flow" aria-hidden="true">
+    <svg viewBox="0 0 1440 1000" preserveAspectRatio="xMidYMid slice" focusable="false">
+      <defs><linearGradient id="focusFlowColor" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#528bff"/><stop offset=".5" stop-color="#9868ed"/><stop offset="1" stop-color="#25b8d0"/></linearGradient></defs>
+      <path d="M-100 40 C460 20 280 420 880 240 S1360 350 1540 180"/>
+      <path d="M-100 58 C460 38 300 450 900 266 S1360 380 1540 206" opacity=".45"/>
+      <path d="M-100 760 C380 920 620 480 1050 640 S1360 820 1540 600" opacity=".5"/>
+      <path class="fc-stream" d="M-100 40 C460 20 280 420 880 240 S1360 350 1540 180"/>
+      <path class="fc-stream" d="M-100 760 C380 920 620 480 1050 640 S1360 820 1540 600"/>
+    </svg>
+  </div>
   <div class="fc-shell">
     <header class="fc-header">
       <h2 id="focusTitle"><span>课序</span>Focus</h2>
