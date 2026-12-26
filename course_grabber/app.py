@@ -1,6 +1,7 @@
 from flask import Flask, render_template, request, jsonify, session as fs
 from auth import JW_Session, ScheduleError, QueryError
 from courses import CourseManager, MONITOR_MIN_INTERVAL
+from browser_selection import BrowserSelection
 import os, secrets, threading
 import hashlib
 import json
@@ -88,10 +89,11 @@ def _cm():
 
 def _install_manager(jw):
     manager = CourseManager(jw)
+    manager.browser = BrowserSelection(jw, manager.max_tasks)
     with _login_lock:
         old_jw, previous = _cm()
         if previous:
-            previous.stop_monitoring()
+            previous.close()
             if old_jw is not jw:
                 old_jw.stop_heartbeat()
         sessions[_uid()] = (jw, manager)
@@ -213,7 +215,7 @@ def api_health():
 def api_logout():
     jw, cm = _cm()
     if jw:
-        cm.stop_monitoring()
+        cm.close()
         jw.logout()
         sessions.pop(_uid(), None)
     return jsonify({'ok': True})
@@ -460,7 +462,11 @@ def api_course_select():
     # kklxdm 影响两件事：班级列表按板块鉴权、提交时 xkkz_id 必须与它配对。
     # 不传会让非 01 板块的课程查不到班级 / 提交被拒（B4，2026-09-11 实测）。
     kk = d.get('kklxdm') or cm._category_code(course_id, context)
-    classes = cm.get_course_detail(course_id, kklxdm=kk, context=context).get('classes', [])
+    detail = cm.get_course_detail(course_id, kklxdm=kk, context=context)
+    if detail.get('error') or detail.get('stale'):
+        return jsonify(ok=False, error=detail.get('error') or 'stale',
+                       message=detail.get('message') or '班级未刷新，请重新查询')
+    classes = detail.get('classes', [])
     target = next((c for c in classes if c.get('jxb_id') == jxb_id), None)
     if not target:
         return jsonify({'ok': False, 'error': 'Class not found'})

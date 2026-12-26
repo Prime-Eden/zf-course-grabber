@@ -139,6 +139,10 @@ XK_CLASS_FIELDS = ('bklx_id', 'xkxnm', 'xkxqm', 'xkkz_id', 'xqh_id', 'zyfx_id',
                    'kklxdm', 'kkbk', 'rwlx', 'xklc', 'zyh_id')
 
 VERIFICATION_MESSAGE = '教务拒绝访问或要求验证，请到官网核实后重新启动'
+PAGE_ERRORS = {
+    'page': '官网页面或班级与计划不符，请检查 Edge 窗口并重新查班',
+    'playwright': '请先安装 requirements.txt 中的 Playwright 和 Microsoft Edge',
+}
 
 
 # ---- 选课请求闸门：限流 + 重试 + 错误分类 ----
@@ -209,6 +213,8 @@ def _retry_after(value):
 
 
 def _write_error(err, detail=None):
+    if err in PAGE_ERRORS:
+        return {'err': err, 'msg': PAGE_ERRORS[err]}
     if err == 'cooldown':
         return {'err': err, 'msg': '教务平台限流冷却中，未发送请求'}
     if err == 'cancelled':
@@ -333,6 +339,7 @@ class CourseManager:
 
     def __init__(self, session):
         self.session = session
+        self.browser = None
         # 启停和轮询结果写回共用一把锁，查询、提交及等待都在锁外。
         self._task_lock = threading.RLock()
         self._writes = {}
@@ -432,6 +439,9 @@ class CourseManager:
                 return None, 'throttle', _retry_after(headers.get('Retry-After'))
             return None, {401: 'session', 403: 'verification'}.get(status, 'network'), 0
 
+        return self._classify_response(path, text, expect_json)
+
+    def _classify_response(self, path, text, expect_json):
         payload = text
         invalid_json = False
         if isinstance(text, str) and (expect_json or text.lstrip().startswith(('{', '"'))):
@@ -478,8 +488,17 @@ class CourseManager:
                 *, operation: Literal['read', 'write'] = 'read', stop_event=None, before_send=None,
                 retry=True):
         """选课会话共享平台冷却。写入至多发送一次，cooldown 表示尚未发送。"""
-        retries = XK_MAX_RETRY if operation == 'read' and retry else 0
+        route = path.partition('?')[0]
+        via_page = self.browser is not None and route in (XK_CLASSES, *XK_SELECT_CANDIDATES)
+        retries = XK_MAX_RETRY if operation == 'read' and retry and not via_page else 0
         paused = 'cooldown' if operation == 'write' else 'throttle'
+
+        def permit(commit):
+            with self._task_lock:
+                if time.perf_counter() < self._cooldown_until or (stop_event and stop_event.is_set()):
+                    return False
+                return not commit or before_send is None or before_send()
+
         for attempt in range(retries + 1):
             if time.perf_counter() < self._cooldown_until:
                 return False, None, paused
@@ -488,11 +507,23 @@ class CourseManager:
                 with self._task_lock:
                     if time.perf_counter() < self._cooldown_until:
                         return False, None, paused
-                    if before_send is not None and not before_send():
+                    if not permit(not via_page):
                         return False, None, 'cancelled'
-                    if before_send is None and stop_event is not None and stop_event.is_set():
-                        return False, None, 'cancelled'
-                text, err, retry_after = self._platform_response(path, method, data, expect_json)
+                if via_page:
+                    # 排队与页面定位都有等待，发送承诺必须在浏览器线程点击前完成。
+                    task = self.tasks.get(data['kch_id'])
+                    name = task.course.name if task else ''
+                    if not name:
+                        block = self._block_cache.get((data['xkxnm'], data['xkxqm'], data['kklxdm']), {})
+                        name = next((r['name'] for r in block.get('rows', [])
+                                     if r.get('course_id') == data['kch_id'] and r.get('name')), '')
+                    text, err, retry_after = self.browser.request(data, name, permit)
+                    if not err:
+                        text, err, retry_after = self._classify_response(path, text, expect_json)
+                    if err in PAGE_ERRORS or err == 'cancelled':
+                        return False, None, err
+                else:
+                    text, err, retry_after = self._platform_response(path, method, data, expect_json)
                 if not err:
                     return True, text, ''
                 if err == 'invalid_response':
@@ -1089,19 +1120,7 @@ class CourseManager:
         return result
 
     def get_course_detail(self, course_id, kklxdm=None, context=None):
-        """课程详情 = 该课程的全部教学班。
-
-        2026-09-11：此前这里自己拼 payload（CLASS_LIST_DEFAULTS + context，
-        44 字段）且 URL 上带 kch_id —— 两者都会被教务拒绝，返回空班级列表
-        （表现为前端「班级详情」永远 0 条）。现统一委托给 _fetch_class_list，
-        它已按实测结论做了白名单精简 + kch_id 只放 body。
-
-        2026-09-11 二次修复（B4）：班级列表按板块鉴权，必须传课程所属的 kklxdm。
-        未指定时自动反查（走负缓存，热路径安全）。
-
-        2026-09-11 三修（高峰期 UX）：走 30s 缓存（use_cache=True），同一门课
-        页内重复点开 / 翻页回来不再重复打教务。
-        """
+        """浏览详情可复用同轮缓存。监控直接查班，不使用浏览缓存。"""
         return self._fetch_class_list(
             course_id, kklxdm=kklxdm or self._category_code(course_id, context), use_cache=True, context=context
         )
@@ -1284,6 +1303,11 @@ class CourseManager:
                         if self.tasks.get(cid) is task and task.status != TaskStatus.SUCCESS)
             return (True, f'已启动 {count} 个任务') if count else (False, '本学期没有可启动的任务')
 
+    def close(self):
+        self.stop_monitoring()
+        if self.browser:
+            self.browser.close()
+
     def stop_monitoring(self):
         with self._task_lock:
             self._start_generation += 1
@@ -1453,6 +1477,8 @@ class CourseManager:
         classes = class_payload.get("classes", [])
         if not classes:
             err = class_payload.get('error', '') or ''
+            if err in PAGE_ERRORS:
+                return {'grabbed': False, 'stop_monitor': True, 'summary': PAGE_ERRORS[err]}
             if err:
                 summary = {'session': '会话已过期，请重新登录',
                            'throttle': '请求过于频繁，已自动降速',
@@ -1498,7 +1524,10 @@ class CourseManager:
             }
         flag = select_payload.get("flag")
         msg = select_payload.get("msg", str(select_payload))
+        if select_payload.get('err') in PAGE_ERRORS:
+            return {'grabbed': False, 'stop_monitor': True, 'summary': msg}
         if flag == "1" or flag == 1:
+            self._invalidate_class_cache(course_id)
             return {
                 "grabbed": True,
                 "summary": "已抢到课程",
@@ -1550,9 +1579,7 @@ class CourseManager:
     def _fetch_class_list(self, course_id, xnm=None, xqm=None, kklxdm=None, use_cache=False, context=None, run=None):
         """拉取班级列表。传入 xnm/xqm 时用任务级学期，否则用 manager 级学期。
 
-        只发 XK_CLASS_FIELDS 白名单：实测 44 字段（CLASS_LIST_DEFAULTS + context）
-        会被教务拒绝（班级列表退化为纯文本 "0"），17 字段可正常返回 14 条。
-        xkkz_id / kklxdm 必须为**该课程所属板块**的值（B4 实测：用错板块返回 0 条）。
+        页面按课程所属板块和当前轮次定位，拒绝时不切换通道重试。
 
         Args:
             course_id: 课程号。
@@ -1598,9 +1625,11 @@ class CourseManager:
             method="POST",
             expect_json=True,
             data=data,
-            before_send=begin_read,
+            before_send=begin_read, stop_event=run,
         )
         if not ok:
+            if err in PAGE_ERRORS:
+                return {"classes": [], "error": err, "message": PAGE_ERRORS[err]}
             if err == 'verification':
                 return {"classes": [], "error": err, "message": VERIFICATION_MESSAGE}
             # 限流/网络是瞬时失败，旧数据聊胜于无（前端标「缓存余量」）；
@@ -1838,8 +1867,9 @@ class CourseManager:
         # 2026-09-11 实测第三阶段为 rwlx='1' / xklc='3'（xklcmc='第3轮'）。
         # 之前硬编码 rwlx='2'/xklc='1' 且补头接口漏 gnmkdm 导致取不到真值，
         # 整条链路静默失效（见 _init_selection 与 _context_fields 的注释）。
-        data['rwlx'] = info['rwlx']
-        data['xklc'] = info['xklc']
+        block = context['block_fields'].get(kk, info)
+        data['rwlx'] = block['rwlx']
+        data['xklc'] = block['xklc']
         # urgent: 发现余量后要立刻提交，不排轮询的队
         # _select_url 已含 ?gnmkdm=，缺了会被教务误报为「无操作权限！」（见模块常量注释）
         ok, payload, err = self._xk_req(

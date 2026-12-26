@@ -421,7 +421,7 @@ input[type=checkbox],input[type=radio]{accent-color:var(--brand)}
 
 <dialog id="planner" aria-labelledby="plannerTitle">
   <div class="tools"><h2 id="plannerTitle">离线挑课</h2><button class="btn" id="closePlanner">关闭</button></div>
-  <p>仅供规划，无实时余量。候选保存在本浏览器，所有账号共用，不会加入选课任务或授权提交。</p>
+  <p>候选保存在本浏览器，所有账号共用，无实时余量。登录后可核对并选班，加入计划后仍需手动启动。</p>
   <div class="tools">
     <button class="btn" id="pickCatalog">选择目录文件</button>
     <input type="file" id="catalogFile" accept=".json,application/json" hidden>
@@ -437,6 +437,7 @@ input[type=checkbox],input[type=radio]{accent-color:var(--brand)}
     <span id="pickCount" style="margin-right:auto" role="status"></span>
     <button class="btn" id="clearPicks">清空候选</button>
     <button class="btn btn-pri" id="exportPicks">导出候选</button>
+    <button class="btn btn-pri hidden" id="planPicks">核对候选并选班</button>
   </div>
   <p id="pickWarning" role="alert"></p>
 </dialog>
@@ -776,7 +777,8 @@ function setCat(k){activeKklxdm=k;renderCatTabs();document.getElementById('catLa
 let pageCache={};   // {板块|每页数|页号[|关键词]: 搜索结果} 翻回已看过的页直接渲染
 function pageKey(page){return selectionTermKey+'|'+activeKklxdm+'|'+searchPageSize+'|'+page}
 
-async function doSearch(page,refresh){const sequence=++searchSequence;searchPage=page||1;const kw=document.getElementById('searchKw').value.trim();const c=document.getElementById('searchRes');
+async function doSearch(page,refresh,picks){const sequence=++searchSequence;searchPage=page||1;const kw=document.getElementById('searchKw').value.trim();const c=document.getElementById('searchRes');
+  document.getElementById('catLabel').textContent=picks?'离线候选':categories.find(t=>t.kklxdm===activeKklxdm)?.name||'全部课程';
   lastSearchData=null;
   c.innerHTML='<div class="empty">查询中…</div>';try{
   // page_size:0 => 后端一次返回**全部**课程；此后翻页走本地切片（goPage），零请求。
@@ -789,6 +791,15 @@ async function doSearch(page,refresh){const sequence=++searchSequence;searchPage
   }
   if(d.term)acceptSelectionTerm({...d.term,generation:d.generation});
   if(d.error&&!(d.courses&&d.courses.length)){c.innerHTML='<div class="empty">'+esc(d.error)+'</div>';return}
+  if(picks){
+    const rows=d.courses;
+    d.courses=[];d.unmatched=[];
+    for(const pick of picks){
+      const match=rows.find(x=>x.course_id===pick.course_id&&x.kklxdm===pick.block&&x.name===pick.name);
+      if(match)d.courses.push(match);else d.unmatched.push(pick.name);
+    }
+    d.raw_total=d.courses.reduce((n,x)=>n+x.class_count,0);
+  }
   renderResults(d);
 }catch(e){if(sequence===searchSequence)c.innerHTML='<div class="empty">'+esc(e.message||'网络错误')+'</div>'}}
 
@@ -826,7 +837,9 @@ function renderResults(d){lastSearchData=d;const c=document.getElementById('sear
   if(searchPage>pages)searchPage=pages;
   const start=(searchPage-1)*ps;const courses=all.slice(start,start+ps);
   d.page=searchPage;d.pages=pages;d.total=all.length;
-  if(!all.length){const g=(document.getElementById('fltGroup')||{}).value;c.innerHTML='<div class="empty">'+(g?'该课程组在当前板块下暂无课程（可切换板块或清空筛选）':'暂无课程数据（选课期未开放或该板块无课程）')+'</div>';return}
+  const notice=d.unmatched?'<div class="c-meta">候选核对 · '+esc(d.term.xnm)+' 学年 / 学期码 '+esc(d.term.xqm)+
+    (d.unmatched.length?' · 未匹配，已跳过：'+esc(d.unmatched.join('、')):'')+'</div>':'';
+  if(!all.length){const g=(document.getElementById('fltGroup')||{}).value;c.innerHTML=notice+'<div class="empty">'+(g?'该课程组在当前板块下暂无课程（可切换板块或清空筛选）':'暂无课程数据（选课期未开放或该板块无课程）')+'</div>';return}
 // 后端已按课程号去重并分页：courses 只是当前页，总数看 d.total
 const staleTag=d.stale?'<span class="tag tag-full" title="'+esc(d.error||'')+'">缓存刷新失败，数据可能非最新</span>':'';
 // 数据来自本地留档（选课期已结束 / 教务暂不可达）时明确提示，避免误判为实时数据
@@ -834,7 +847,7 @@ const diskTag=d.from_disk?'<span class="tag tag-info" title="选课期已结束�
 const sourceTag=d.from_disk?'':'<span class="tag tag-info">'+(d.source==='memory'?'内存列表缓存':'本次抓取列表')+'</span>';
 const kwTag=d.keyword?' · 关键词「'+esc(d.keyword)+'」命中 '+(d.filtered_total!=null?d.filtered_total:d.total)+' 门':'';
 const head='<div class="c-meta" style="padding:2px 0 6px;color:#888">'+staleTag+diskTag+sourceTag+'第 '+d.page+' / '+(d.pages||1)+' 页 · 共 '+(d.total!=null?d.total:courses.length)+' 门课程（'+rawTotal+' 个教学班）'+kwTag+'</div>';
-c.innerHTML=head+courses.map((co,i)=>{const cid=co.course_id||co.id;
+c.innerHTML=notice+head+courses.map((co,i)=>{const cid=co.course_id||co.id;
   const hasDet=co.detail_loaded===true;
   const cap=parseInt(co.capacity)||0,sel=parseInt(co.selected)||0;
   // 余量以班级列表汇总(result.remaining)为准；仅在已知容量时才自行相减
@@ -860,10 +873,15 @@ c.innerHTML=head+courses.map((co,i)=>{const cid=co.course_id||co.id;
       ? '<button class="btn-red" onclick="removeTask(\''+esc(cid)+'\')" style="padding:4px 8px;font-size:11px">取消抢课</button>'
         + '<button onclick="toggleClasses(\''+esc(cid)+'\','+i+')" style="padding:4px 8px;font-size:11px;margin-top:4px">查看班级</button>'
       : '<button class="btn-pri" onclick="toggleClasses(\''+esc(cid)+'\','+i+')" style="padding:4px 8px;font-size:11px">选班并加入抢课</button>')
+    +(d.unmatched&&!inQueue?'<button data-plan-index="'+i+'">按班号加入计划</button>':'')
     +'</div></div>'
     // 班级详情内联面板：紧跟在**当前课程下方**展开（2026-09-14 由底部固定面板改为内联）
     +'<div class="cls-panel" id="cls-'+i+'" style="display:none;margin:0 0 8px;padding:8px 10px;border:1px solid #e5e5e5;border-radius:6px;background:#fafafa"></div>'
     +'</div>'}).join('')+renderPager(d);
+  c.querySelectorAll('[data-plan-index]').forEach(btn=>btn.onclick=()=>{
+    const i=Number(btn.dataset.planIndex);
+    toggleClasses(courses[i].course_id,i,true);
+  });
 }
 
 /* 班级详情：在**当前课程下方**内联展开（2026-09-14 由底部固定面板改为内联）。
@@ -871,10 +889,11 @@ c.innerHTML=head+courses.map((co,i)=>{const cid=co.course_id||co.id;
    （课程号可能含特殊字符，不能直接做 id）。 */
 let classSequence=0;
 
-async function toggleClasses(cid,idx){
+async function toggleClasses(cid,idx,planning=false){
   const box=document.getElementById('cls-'+idx);if(!box)return;
   const request=++classSequence;
-  if(box.style.display!=='none'){box.style.display='none';box.innerHTML='';return}
+  if(box.style.display!=='none'&&box.dataset.mode===String(planning)){box.style.display='none';box.innerHTML='';return}
+  box.dataset.mode=String(planning);
   document.querySelectorAll('.cls-panel').forEach(p=>{if(p!==box){p.style.display='none';p.innerHTML=''}});
   const co=filteredCourses()[(searchPage-1)*(searchPageSize||10)+idx];
   if(!co||(co.course_id||co.id)!==cid)return;
@@ -884,6 +903,11 @@ async function toggleClasses(cid,idx){
   box.style.display='block';box.innerHTML='<div class="empty">正在查询班级…</div>';
   try{
   const {generation}=selectionPayload();
+  if(planning){
+    const classes=co.classes.filter(x=>x.jxb_id).map(x=>({jxb_id:x.jxb_id,extra:{jxb_mc:x.class_name||x.jxb_id}}));
+    renderChoices(classes);
+    return;
+  }
   const params=new URLSearchParams({generation});
   if(kk)params.set('kklxdm',kk);
   const r=await fetch('/api/course/'+encodeURIComponent(cid)+'?'+params);
@@ -899,18 +923,22 @@ async function toggleClasses(cid,idx){
   const cls=d.classes;
   if(d.generation!==generation||!Array.isArray(cls))throw Error('班级数据格式异常');
   if(!cls.length){box.innerHTML='<div class="empty">该课程暂无班级数据</div>';return}
-  box.innerHTML='<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px"><b>班级详情（'+cls.length+' 个）</b><span>'
+  renderChoices(cls);
+}catch(e){if(current())box.innerHTML='<div class="empty">查询异常：'+esc(e.message)+'</div>'}
+function renderChoices(cls){
+  box.innerHTML='<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px"><b>'+(planning?'课程列表班号 · 无实时余量':'班级详情')+'（'+cls.length+' 个）</b><span>'
     +'<button class="btn-pri" data-ordered disabled>按勾选顺序加入</button> <button data-any>不限班</button> '
-    +'<button onclick="toggleClasses(\''+esc(cid)+'\','+idx+')" style="font-size:11px;padding:2px 8px">收起</button></span></div>'
+    +'<button data-collapse style="font-size:11px;padding:2px 8px">收起</button></span></div>'
     +cls.map(cl=>'<div class="course-item" style="padding:6px 0"><div><div style="font-size:12px;font-weight:500">'+esc(cl.extra&&cl.extra.jxb_mc?cl.extra.jxb_mc:'')+'</div>'
     +'<div class="c-meta" style="font-size:11px">'+(cl.teacher?'<span>'+esc(cl.teacher)+'</span>':'')+(cl.location?'<span>'+esc(cl.location)+'</span>':'')+'</div>'
     +(cl.time?'<div class="c-meta" style="font-size:11px"><span>'+esc(cl.time)+'</span></div>':'')
-    +'<div class="c-meta" style="font-size:11px">'+(cl.is_full?'<span class="tag tag-full">已满</span>':'<span class="tag tag-ok">余 '+cl.remaining+'</span>')+'<span class="tag tag-info">'+esc(cl.selected)+'/'+esc(cl.capacity)+'</span></div></div>'
+    +(planning?'':'<div class="c-meta" style="font-size:11px">'+(cl.is_full?'<span class="tag tag-full">已满</span>':'<span class="tag tag-ok">余 '+cl.remaining+'</span>')+'<span class="tag tag-info">'+esc(cl.selected)+'/'+esc(cl.capacity)+'</span></div>')+'</div>'
     +'<div class="c-actions"><label><input type="checkbox" data-choice> <span>备选</span></label> <button class="btn-pri" data-single>仅此班</button></div></div>').join('')
   const order=[];
   const boxes=[...box.querySelectorAll('[data-choice]')];
   const ordered=box.querySelector('[data-ordered]');
   const add=opts=>addPlanItem(cid,(co&&co.name)||cid,kk,opts);
+  box.querySelector('[data-collapse]').onclick=()=>toggleClasses(cid,idx,planning);
   box.querySelector('[data-any]').onclick=()=>add({mode:'any'});
   ordered.onclick=()=>add({mode:'ordered',choices:order.slice()});
   boxes.forEach((input,i)=>{
@@ -924,7 +952,7 @@ async function toggleClasses(cid,idx){
       boxes.forEach((el,j)=>el.nextElementSibling.textContent=el.checked?'优先 '+(order.indexOf(cls[j].jxb_id)+1):'备选');
     };
   });
-}catch(e){if(current())box.innerHTML='<div class="empty">查询异常：'+esc(e.message)+'</div>'}}
+}}
 
 /* 缓存导出/导入（2026-09-14）：选课期结束前把列表导出留档，
    期后仍可导入浏览、预先勾选期望课程（仅用户明确启动后才监控）。 */
@@ -1249,7 +1277,7 @@ function initPlanner(){
     };
     function counts(){
       el('pickCount').textContent='显示 '+results.length+' 门 · 候选 '+picks.size+' 门';
-      el('clearPicks').disabled=el('exportPicks').disabled=!picks.size;
+      el('clearPicks').disabled=el('exportPicks').disabled=el('planPicks').disabled=!picks.size;
     }
     counts();
   }
@@ -1267,15 +1295,16 @@ function initPlanner(){
       if(id!==loadId)return;
       catalog=[...parseRows(data).values()];
       status.textContent='已载入 '+catalog.length+' 门课程';
-      only.checked=false;
+      only.checked=!source&&loggedIn&&picks.size>0;
       render(true);
     }catch{
       if(id===loadId)status.textContent=source?'文件读取失败，请检查 JSON 目录格式':'未读取到本机目录，请选择文件';
     }
   }
   function open(){
+    el('planPicks').classList.toggle('hidden',!loggedIn);
     dialog.showModal();
-    if(started)return;
+    if(started){render();return}
     started=true;
     try{
       const saved=localStorage.getItem(key);
@@ -1286,6 +1315,15 @@ function initPlanner(){
     load();
   }
   el('openPlanner').onclick=el('openPlannerMain').onclick=open;
+  el('planPicks').onclick=()=>{
+    if(!loggedIn||!picks.size)return;
+    dialog.close();
+    el('searchKw').value=el('fltGroup').value='';
+    const blocks=new Set([...picks.values()].map(x=>x.block));
+    activeKklxdm=blocks.size===1?[...blocks][0]:'';
+    renderCatTabs();
+    doSearch(1,false,[...picks.values()]);
+  };
   el('closePlanner').onclick=()=>dialog.close();
   el('pickCatalog').onclick=()=>file.click();
   file.onchange=()=>{if(file.files.length)load(file.files[0]);file.value=''};

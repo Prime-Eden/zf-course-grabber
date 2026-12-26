@@ -42,6 +42,7 @@
 - Python 3.10+
 - Flask
 - requests
+- Playwright 和 Microsoft Edge（查班与选课）
 
 ## 安装
 
@@ -61,7 +62,9 @@ python run.py
 
 1. 浏览器打开 `http://127.0.0.1:5000`
 2. 输入学号和教务密码，点击「登录」
-3. 登录成功后进入主界面
+3. 登录后打开「离线挑课」→「核对候选并选班」。按当前学期的课程 ID、板块、课名匹配，未匹配的课程单独列出。
+4. 点「按班号加入计划」可直接按列表班号规划，或点「选班并加入抢课」查看实时详情。选择单班、按顺序勾选备选，或明确选择不限班。加入后不会自动启动。
+5. 核对学期、目标阶段和任务，再手动启动。实时查班和选课会打开独立的 Edge 窗口，复用本次登录。保留窗口和课程页签，遇到验证或拒绝时回到官网处理。提交结果未知时先核对已选列表。
 
 ## 会话文件（session.json）
 
@@ -100,11 +103,12 @@ python run.py
 ```
 .
 ├── run.py                  # 入口：启动 Flask
-├── requirements.txt        # 依赖（flask / requests）
+├── requirements.txt        # Python 依赖
 ├── 抢课工具.bat             # Windows 一键启动
 ├── course_grabber/
 │   ├── app.py              # Flask API 路由层
 │   ├── auth.py             # 教务直连登录 / 会话 / 心跳 / 考试 / 成绩
+│   ├── browser_selection.py # 官网查班与选课
 │   ├── courses.py          # 课程搜索 / 余量监控 / 选课 / 退课 / 限流闸门
 │   ├── course_catalog.py   # 课程与教学班解析、筛选、分组
 │   ├── course_cache.py     # 课程列表磁盘缓存（导入 / 导出）
