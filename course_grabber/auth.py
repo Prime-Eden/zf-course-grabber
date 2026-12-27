@@ -198,6 +198,13 @@ class JW_Session:
         self._heartbeat_lock = threading.Lock()
         self._heartbeat_stop = None
 
+    def browser_startup_check(self):
+        if __package__:
+            from .diagnostics import browser_startup_check
+        else:
+            from diagnostics import browser_startup_check
+        return browser_startup_check(self)
+
     def _check_redirect(self, response, **kwargs):
         if response.is_redirect:
             target = urljoin(response.url, response.headers['Location'])
