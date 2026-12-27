@@ -548,19 +548,101 @@ class JW_Session:
         self.start_heartbeat()
         return True
 
-    # -- Schedule（课表查询：2026-09-11 起停用）--
-    #
-    # 原 get_schedule() 依赖 Playwright 抓课表页，随「登录链路收敛为直连」一并移除；
-    # 此后 /api/schedule 调用会抛 AttributeError，被兜底 except 捕获后前端显示
-    # 「课表错误」，实际是方法根本不存在 —— 不是数据错。
-    #
-    # 另外官网课表接口本身就是「有时开有时不开」（用户实测确认），
-    # 故这里不重新实现，改为显式抛结构化错误，让前端能给出准确文案。
     def get_schedule(self, xnm=None, xqm=None):
-        raise ScheduleError(
-            "课表查询功能已停用（登录链路收敛为直连后移除 Playwright 实现）；"
-            "且官网课表接口并非持续开放，请改用教务网站查看课表。",
-            code="not_implemented")
+        year, term = str(xnm or '').strip(), str(xqm or '').strip()
+        if not re.fullmatch(r'[0-9]{4}', year) or term not in ('3', '12'):
+            raise ScheduleError('请选择学年和学期', code='invalid_term')
+        if not self.logged_in:
+            raise ScheduleError('请先登录本人账号', code='session')
+        identity = self.username
+        tables = self._schedule_tables(year, term)
+        if not self.logged_in or self.username != identity:
+            raise ScheduleError('登录状态已变化，请重新查询', code='session')
+        from ics_gen import _parse_cell
+        days = ['星期' + day for day in '一二三四五六日']
+        for table in tables:
+            for index, header in enumerate(table[:2]):
+                if not all(day in header for day in days):
+                    continue
+                start = header.index(days[0])
+                rows = table[index + 1:]
+                if not rows:
+                    raise ScheduleError('课表缺少节次数据', code='data_missing')
+                events = []
+                for row in rows:
+                    offset = start if row and row[0] in ('上午', '下午', '晚上') else start - 1
+                    if offset < 0 or len(row) < offset + 7:
+                        raise ScheduleError('课表数据不完整', code='data_missing')
+                    period = ' '.join(row[:offset])
+                    for day, cell in zip(days, row[offset:offset + 7]):
+                        parsed = _parse_cell(cell, day, period)
+                        if cell.strip() not in ('', '无') and not parsed:
+                            raise ScheduleError('课表课程无法解析', code='data_missing')
+                        # Preserve odd/even week evidence instead of widening attendance.
+                        week = re.search(r'(?:\d+(?:-\d+)?周?[,，、])*\d+(?:-\d+)?周(?:[（(][单双][）)])?', cell)
+                        if week and len(parsed) == 1:
+                            parsed[0]['weeks_str'] = week.group()
+                            weeks = []
+                            for first, last in re.findall(r'(\d+)(?:-(\d+))?', week.group()):
+                                weeks.extend(range(int(first), int(last or first) + 1))
+                            parsed[0]['weeks'] = sorted(set(weeks))
+                            if '单' in week.group() or '双' in week.group():
+                                parity = 1 if '单' in week.group() else 0
+                                parsed[0]['weeks'] = [w for w in parsed[0]['weeks'] if w % 2 == parity]
+                        events.extend(parsed)
+                return dict(courses=events, term=dict(xnm=year, xqm=term),
+                            schedule=[['课表'], header] + rows)
+        raise ScheduleError('未找到有效课表，不能视为空课表', code='data_missing')
+
+    def _schedule_tables(self, year, term):
+        # Historical page flow from ed8f1f8, using only the current in-memory session.
+        try:
+            from playwright.sync_api import sync_playwright
+            with sync_playwright() as driver:
+                browser = driver.chromium.launch(channel='msedge', headless=True)
+                try:
+                    context = browser.new_context(accept_downloads=False)
+                    context.add_cookies([
+                        dict(name=c.name, value=c.value, url=BASE_URL + (c.path or '/'), secure=True)
+                        for c in self.sess.cookies
+                        if c.domain in _DIRECT_DOMAINS and not c.is_expired()
+                    ])
+                    # A redirect outside the official host must not receive session data.
+                    context.route('**/*', lambda route: route.continue_()
+                        if route.request.url.startswith(BASE_URL + '/') else route.abort())
+                    page = context.new_page()
+                    page.set_default_timeout(15000)
+                    response = page.goto(BASE_URL + '/kbcx/xskbcx_cxXskbcxIndex.html?gnmkdm=N2151&layout=default',
+                                         wait_until='domcontentloaded', timeout=30000)
+                    if (response and response.status == 401) or 'login_slogin' in page.url:
+                        raise ScheduleError('登录已失效，请重新登录', code='session')
+                    if not response or response.status != 200:
+                        raise ScheduleError('课表查询暂不可用', code='query_failed')
+                    if _message_signal(page.content()) == 'session':
+                        raise ScheduleError('登录已失效，请重新登录', code='session')
+                    page.wait_for_selector('#xnm option', state='attached')
+                    page.select_option('#xnm', year, force=True)
+                    page.select_option('#xqm', term, force=True)
+                    page.evaluate('$("#xnm").trigger("chosen:updated");$("#xqm").trigger("chosen:updated")')
+                    page.wait_for_function('() => window.jQuery && jQuery.active === 0')
+                    # Remove the previous grid so a failed refresh cannot look successful.
+                    page.locator('table').evaluate_all(
+                        '(tables) => tables.filter(t => t.innerText.includes("星期一") && t.innerText.includes("星期日"))'
+                        '.forEach(t => t.remove())')
+                    page.evaluate('cxKbContent(paramMap(),xszd)')
+                    page.wait_for_function('() => jQuery.active === 0')
+                    if 'login_slogin' in page.url or _message_signal(page.content()) == 'session':
+                        raise ScheduleError('登录已失效，请重新登录', code='session')
+                    return page.locator('table').evaluate_all(
+                        '(tables) => tables.map(t => Array.from(t.rows, r => Array.from(r.cells, c => c.innerText.trim())))')
+                finally:
+                    browser.close()
+        except ScheduleError:
+            raise
+        except ImportError:
+            raise ScheduleError('课表查询需要本地Playwright依赖', code='dependency_missing') from None
+        except Exception:
+            raise ScheduleError('课表查询失败，请稍后重试', code='query_failed') from None
 
     def get_exams(self, xnm='2025', xqm='16'):
         url = urljoin(self.base_url, '/kwgl/kscx_cxXsksxxIndex.html?doType=query')

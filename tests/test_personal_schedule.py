@@ -1,0 +1,126 @@
+"""Synthetic timetable and browser objects only, with no live session files."""
+import sys
+import unittest
+from types import SimpleNamespace
+from unittest.mock import Mock, mock_open, patch
+
+sys.path.insert(0, 'course_grabber')
+from auth import JW_Session, ScheduleError, BASE_URL
+with patch('builtins.open', mock_open(read_data='offline-test-key')):
+    import app as app_module
+
+
+DAYS = ['星期' + day for day in '一二三四五六日']
+TABLE = [['合成课表'], ['时间段', '节次'] + DAYS,
+         ['上午', '1-2节', '合成数学 1-15周(单) 示例楼 必修', '', '', '', '', '', '']]
+
+
+class PersonalScheduleTests(unittest.TestCase):
+    def setUp(self):
+        self.jw = JW_Session()
+        self.jw.logged_in = True
+        self.jw.username = 'synthetic'
+
+    def test_closed_selection_uses_only_personal_term(self):
+        with patch.object(self.jw, '_schedule_tables', return_value=[TABLE]) as query:
+            result = self.jw.get_schedule('2026', '12')
+        query.assert_called_once_with('2026', '12')
+        event = result['courses'][0]
+        self.assertEqual((event['name'], event['day'], event['period_start'], event['period_end']),
+                         ('合成数学', '星期一', 1, 2))
+        self.assertEqual(event['weeks_str'], '1-15周(单)')
+        self.assertEqual(event['weeks'], list(range(1, 16, 2)))
+        self.assertEqual(result['term'], dict(xnm='2026', xqm='12'))
+
+    def test_empty_grid_and_missing_data_differ(self):
+        empty = [TABLE[0], TABLE[1], ['上午', '1-2节'] + [''] * 7]
+        with patch.object(self.jw, '_schedule_tables', return_value=[empty]):
+            self.assertEqual(self.jw.get_schedule('2026', '3')['courses'], [])
+        for tables in ([], [[]], [[TABLE[1]]], [[TABLE[0], TABLE[1], ['上午']]]):
+            with self.subTest(tables=tables), patch.object(self.jw, '_schedule_tables', return_value=tables):
+                with self.assertRaises(ScheduleError) as caught:
+                    self.jw.get_schedule('2026', '3')
+                self.assertEqual(caught.exception.code, 'data_missing')
+
+    def test_invalid_term_and_logged_out_send_nothing(self):
+        with patch.object(self.jw, '_schedule_tables') as query:
+            for year, term in ((None, '3'), ('2026', '16'), ('2026', '1')):
+                with self.assertRaises(ScheduleError):
+                    self.jw.get_schedule(year, term)
+            self.jw.logged_in = False
+            with self.assertRaises(ScheduleError) as caught:
+                self.jw.get_schedule('2026', '3')
+            self.assertEqual(caught.exception.code, 'session')
+            query.assert_not_called()
+
+    def test_account_change_discards_result(self):
+        def change(*args):
+            self.jw.username = 'another-synthetic'
+            return [TABLE]
+        with patch.object(self.jw, '_schedule_tables', side_effect=change):
+            with self.assertRaises(ScheduleError) as caught:
+                self.jw.get_schedule('2026', '3')
+        self.assertEqual(caught.exception.code, 'session')
+
+    def test_page_flow_reuses_history_without_session_file(self):
+        driver = Mock()
+        browser = driver.chromium.launch.return_value
+        page = browser.new_context.return_value.new_page.return_value
+        page.url = BASE_URL + '/kbcx/xskbcx_cxXskbcxIndex.html'
+        page.goto.return_value.status = 200
+        page.content.return_value = '<html>合成课表</html>'
+        page.locator.return_value.evaluate_all.return_value = [TABLE]
+        module = SimpleNamespace(sync_playwright=Mock())
+        module.sync_playwright.return_value.__enter__ = Mock(return_value=driver)
+        module.sync_playwright.return_value.__exit__ = Mock(return_value=False)
+        with patch.dict(sys.modules, {'playwright.sync_api': module}):
+            result = self.jw.get_schedule('2026', '3')
+            self.assertEqual(len(result['courses']), 1)
+            page.select_option.assert_any_call('#xqm', '3', force=True)
+            page.evaluate.assert_any_call('cxKbContent(paramMap(),xszd)')
+            browser.close.assert_called_once()
+            page.goto.return_value.status = 401
+            with self.assertRaises(ScheduleError) as caught:
+                self.jw.get_schedule('2026', '3')
+            self.assertEqual(caught.exception.code, 'session')
+
+
+class PersonalScheduleRouteTests(unittest.TestCase):
+    def setUp(self):
+        self.jw = SimpleNamespace(logged_in=True, get_schedule=Mock(return_value={
+            'courses': [], 'term': {'xnm': '2026', 'xqm': '3'}}))
+        self.client = app_module.app.test_client()
+
+    def post(self, data):
+        return self.client.post('/api/schedule', json=data).get_json()
+
+    def test_term_contract_and_empty_success_without_manager(self):
+        with patch.object(app_module, '_cm', return_value=(self.jw, None)):
+            result = self.post(dict(xnm='2026', xqm='3'))
+        self.assertTrue(result['ok'])
+        self.assertEqual(result['courses'], [])
+        self.jw.get_schedule.assert_called_once_with('2026', '3')
+
+    def test_identity_injection_and_account_switch_discard(self):
+        with patch.object(app_module, '_cm', return_value=(self.jw, None)):
+            self.assertEqual(self.post(dict(xnm='2026', xqm='3', xh='other'))['code'], 'invalid_term')
+            self.jw.get_schedule.assert_not_called()
+        with patch.object(app_module, '_cm', side_effect=[(self.jw, None), (None, None)]):
+            result = self.post(dict(xnm='2026', xqm='3'))
+        self.assertEqual(result['code'], 'session')
+        self.assertNotIn('courses', result)
+
+    def test_errors_are_distinct_and_do_not_leak_exception(self):
+        with patch.object(app_module, '_cm', return_value=(self.jw, None)):
+            for code in ('session', 'query_failed', 'data_missing', 'dependency_missing'):
+                self.jw.get_schedule.side_effect = ScheduleError('合成错误', code=code)
+                result = self.post(dict(xnm='2026', xqm='3'))
+                self.assertFalse(result['ok'])
+                self.assertEqual(result['error_kind'], code)
+                self.assertNotIn('courses', result)
+            self.jw.get_schedule.side_effect = ValueError('PRIVATE')
+            self.assertNotIn('PRIVATE', str(self.post(dict(xnm='2026', xqm='3'))))
+
+
+if __name__ == '__main__':
+    unittest.main()

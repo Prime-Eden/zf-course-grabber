@@ -635,23 +635,25 @@ def api_status():
 
 @app.route('/api/schedule', methods=['POST'])
 def api_schedule():
-    jw, cm = _cm()
-    if not jw:
-        return jsonify({'ok': False, 'error': 'Not logged in'})
-    d = request.json or {}
+    started = perf_counter()
     try:
-        r = jw.get_schedule(d.get('xnm','2026'), d.get('xqm','3'))
-        out = {'ok': True, 'schedule': r.get('schedule', [])}
-        for key in ('html_len', 'tables'):
-            if key in r:
-                out[key] = r[key]
-        from ics_gen import schedule_to_events
-        out['courses'] = schedule_to_events(r.get('schedule', []))
-        return jsonify(out)
+        jw, _ = _cm()
+        if jw is None or not jw.logged_in:
+            raise ScheduleError('请先登录本人账号', code='session')
+        data = request.get_json(silent=True)
+        if not isinstance(data, dict) or set(data) - {'xnm', 'xqm'}:
+            raise ScheduleError('仅接受本人课表的学年和学期', code='invalid_term')
+        result = jw.get_schedule(data.get('xnm'), data.get('xqm'))
+        if _cm()[0] is not jw or not jw.logged_in:
+            raise ScheduleError('登录状态已变化，请重新查询', code='session')
+        out = dict(ok=True, courses=result['courses'], term=result['term'])
     except ScheduleError as e:
-        return jsonify({'ok': False, 'error': str(e), 'code': e.code, **e.extra})
-    except Exception as e:
-        return jsonify({'ok': False, 'error': str(e), 'code': 'query_failed'})
+        out = dict(ok=False, error=str(e), code=e.code, error_kind=e.code)
+    except Exception:
+        out = dict(ok=False, error='课表查询失败，请稍后重试',
+                   code='query_failed', error_kind='query_failed')
+    out['elapsed_ms'] = round((perf_counter() - started) * 1000, 3)
+    return jsonify(out)
 
 @app.route('/api/exams', methods=['POST'])
 def api_exams():
