@@ -265,6 +265,8 @@ class GrabTask:
     log: list = field(default_factory=list)
     choices: tuple = ()
     kklxdm: str = ""
+    group_id: str = ""
+    group_limit: int = 0
 
     def add_log(self, msg):
         ts = time.strftime("%H:%M:%S")
@@ -279,6 +281,8 @@ class GrabTask:
             "course_name": self.course.name,
             "target_jxb_id": self.target_jxb_id,
             "choices": list(self.choices),
+            "group_id": self.group_id,
+            "group_limit": self.group_limit,
             "kklxdm": self.kklxdm,
             "interval": self.interval,
             "status": self.status.value,
@@ -684,7 +688,12 @@ class CourseManager(CourseDirectory):
     # -- Task management --
 
     def add_course(self, course_id, course_name="", target_jxb_id="", interval=MONITOR_MIN_INTERVAL,
-                   xnm=None, xqm=None, kklxdm=None, choices=None):
+                   xnm=None, xqm=None, kklxdm=None, choices=None, group_id='', group_limit=0, *, _plan=None):
+        if (not isinstance(group_id, str) or len(group_id.strip()) > 32
+                or type(group_limit) is not int or not 0 <= group_limit <= self.max_tasks
+                or bool(group_id.strip()) != bool(group_limit)):
+            return False, '请核对分组名称和成功上限'
+        group_id = group_id.strip()
         if choices is not None and (target_jxb_id or not self.valid_choices(choices)):
             return False, '请按顺序选择不重复的教学班'
         # xqm 兼容两种写法：'1'/'2'（第几学期）与 '3'/'12'（教务学期码）。
@@ -699,24 +708,37 @@ class CourseManager(CourseDirectory):
         if self._evidence_term({'xkxnm': task_xnm, 'xkxqm': task_xqm}) is None:
             return False, '请确认任务学期'
         with self._task_lock:
-            if len(self.tasks) >= self.max_tasks:
+            plan = self.tasks if _plan is None else _plan
+            if len(plan) >= self.max_tasks:
                 return False, f"最多添加 {self.max_tasks} 个监控任务"
             if not course_id:
                 return False, "课程编号为空"
-            if course_id in self.tasks:
+            if course_id in plan:
                 return False, "该课程已在监控中"
+            term = task_xnm, task_xqm
+            previous = self._writes.get((*term, course_id))
+            if previous and (previous.get('group_id', ''), previous.get('group_limit', 0)) != (group_id, group_limit):
+                return False, '已有选课记录，不能修改分组或上限'
+            if group_id:
+                if any(r['group_limit'] != group_limit for r in self._group_records(term, group_id)):
+                    return False, '已有选课记录，不能修改分组或上限'
+                if any((t.xnm, t.xqm, t.group_id) == (*term, group_id) and t.group_limit != group_limit
+                       for t in plan.values()):
+                    return False, '同组成功上限必须一致'
             course = CourseInfo(course_id=course_id, name=course_name or course_id)
             task = GrabTask(
                 task_id=self._new_task_id(course_id),
                 course=course,
                 target_jxb_id=target_jxb_id,
                 choices=tuple(choices or ()),
+                group_id=group_id,
+                group_limit=group_limit,
                 kklxdm=kklxdm or '',
                 interval=interval,
                 xnm=task_xnm,
                 xqm=task_xqm,
             )
-            self.tasks[course_id] = task
+            plan[course_id] = task
             task.add_log("已加入监控队列")
 
         return True, "已加入"
@@ -734,15 +756,60 @@ class CourseManager(CourseDirectory):
                     or not 0 < len(items) <= self.max_tasks
                     or len({item['course_id'] for item in items}) != len(items)):
                 return False, '请停止监控并核对学期、课程数和重复课程'
+            plan = {}
+            for item in items:
+                ok, message = self.add_course(**item, xnm=context['term'][0], xqm=context['term'][1], _plan=plan)
+                if not ok:
+                    return False, message
+            self.tasks = plan
             self._start_generation += 1
             self._phase_prompt = None
             self._stop_events.clear()
             self._threads.clear()
-            self.tasks = {}
             self.status = 'idle'
-            for item in items:
-                self.add_course(**item, xnm=context['term'][0], xqm=context['term'][1])
             return True, '计划已恢复，请核对班序并手动启动'
+
+    def _group_records(self, term, group_id):
+        # 选课记录独立于计划，删除、恢复和换轮都不能释放未决名额。
+        return [r for key, r in self._writes.items()
+                if key[:2] == term and r.get('group_id') == group_id]
+
+    def _group_hold(self, task):
+        """返回等待原因与是否停组。未决占位不再查班，明确失败后自动继续。"""
+        if not task.group_id:
+            return '', False
+        records = self._group_records((task.xnm, task.xqm), task.group_id)
+        if len(records) < task.group_limit:
+            return '', False
+        if any(r['state'] in ('pending', 'sent') for r in records):
+            return '等待同组提交回执', False
+        if any(r['state'] == 'unknown' for r in records):
+            return '同组选课结果未知，名额保留，请人工复核', True
+        return '同组已达到成功上限', True
+
+    def _group_turn(self, task, term, occupied):
+        # 只比较已发现余量且尚未占位的本轮候选，不等排在前面的慢查或满班。
+        for cid, other in self.tasks.items():
+            if other is task:
+                break
+            run = self._stop_events.get(cid)
+            if ((other.xnm, other.xqm, other.group_id) == (*term, task.group_id)
+                    and isinstance(run, MonitorRun) and not run.is_set() and run.detected_at is not None
+                    and (*term, cid) not in self._writes and (*term, cid) not in self._drops):
+                occupied += 1
+        return occupied < task.group_limit
+
+    def _stop_full_group(self, source):
+        message, stop = self._group_hold(source)
+        if not stop:
+            return
+        term = source.xnm, source.xqm
+        for cid, task in self.tasks.items():
+            if ((task.xnm, task.xqm, task.group_id) == (*term, source.group_id)
+                    and task.status == TaskStatus.RUNNING and (*term, cid) not in self._writes):
+                self.stop_task(cid)
+                task.last_message = message
+                task.add_log(message)
 
     def remove_course(self, course_id):
         with self._task_lock:
@@ -865,6 +932,10 @@ class CourseManager(CourseDirectory):
                 return
             # 同一任务重启时复用 GrabTask，每轮独立的停止事件也标识该轮线程。
             if not ev.user or not self.risk_accepted:
+                return False
+            hold, stop = self._group_hold(task)
+            if stop:
+                task.last_message = hold
                 return False
             self._stop_events[course_id] = ev
             if self._eligible(course_id, ev, self._selection_context):
@@ -990,6 +1061,9 @@ class CourseManager(CourseDirectory):
                 if not self._eligible(course_id, stop_event, context):
                     return {'grabbed': False, 'summary': f'等待第{stop_event.phase}阶段开放'}
                 stop_event.active_round = self._round(context)
+                hold, stop = self._group_hold(task)
+                if hold:
+                    return {'grabbed': False, 'summary': hold, 'stop_monitor': stop}
         kk = (task and task.kklxdm) or self._category_code(course_id, context)
         if isinstance(stop_event, MonitorRun) and not any(
             cat.get('kklxdm') == kk and cat.get('xkkz_id') for cat in context['categories']
@@ -1041,14 +1115,20 @@ class CourseManager(CourseDirectory):
 
         if stop_event is not None and stop_event.is_set():
             return cancelled
-        if monitor:
-            stop_event.detected_at = time.monotonic()
         submit_kwargs = {"stop_event": stop_event} if stop_event is not None else {}
-        select_payload = self._submit_select(
-            course_id, selected_class,
-            task.xnm if task else self.xnm, task.xqm if task else self.xqm,
-            kklxdm=kk, context=context, **submit_kwargs,
-        )
+        if monitor:
+            with self._task_lock:
+                stop_event.detected_at = time.monotonic()
+        try:
+            select_payload = self._submit_select(
+                course_id, selected_class,
+                task.xnm if task else self.xnm, task.xqm if task else self.xqm,
+                kklxdm=kk, context=context, **submit_kwargs,
+            )
+        finally:
+            if monitor:
+                with self._task_lock:
+                    stop_event.detected_at = None
         if not self._context_current(context):
             return {**cancelled, 'context_changed': True}
         if select_payload.get("outcome_unknown"):
@@ -1303,10 +1383,19 @@ class CourseManager(CourseDirectory):
                 return {'flag': '-1', 'outcome_unknown': True,
                         'write_id': blocked['write_id'],
                         'msg': '该课程已有选退写入记录，禁止重复提交，请人工复核'}
+            task = self.tasks.get(course_id)
+            grouped = task and task.group_id and (task.xnm, task.xqm) == key[:2]
+            if grouped:
+                occupied = len(self._group_records(key[:2], task.group_id))
+                if not self._group_turn(task, key[:2], occupied):
+                    hold, _ = self._group_hold(task)
+                    return {'flag': '-1', 'err': 'group', 'msg': hold or '优先处理同组靠前的可选课程'}
             self._write_sequence += 1
             write_id = self._write_sequence
             record = {'write_id': write_id, 'xnm': xnm, 'xqm': xqm,
                       'course_id': course_id, 'state': 'pending', '_jxb_id': cls.get('jxb_id', '')}
+            if grouped:
+                record.update(group_id=task.group_id, group_limit=task.group_limit)
             self._writes[key] = record
 
         def commit_send():
@@ -1317,6 +1406,10 @@ class CourseManager(CourseDirectory):
                         or (isinstance(stop_event, MonitorRun) and not self._eligible(course_id, stop_event, context))):
                     return False
                 if stop_event is not None and stop_event.is_set():
+                    return False
+                if grouped and (self.tasks.get(course_id) is not task
+                                or task.group_id != record['group_id'] or task.group_limit != record['group_limit']
+                                or len(self._group_records(key[:2], task.group_id)) > task.group_limit):
                     return False
                 record['state'] = 'sent'
                 return True
@@ -1336,6 +1429,8 @@ class CourseManager(CourseDirectory):
                         self._writes.pop(key)
                     else:
                         record['state'] = 'success' if status is True else 'unknown'
+                        if grouped:
+                            self._stop_full_group(task)
 
     def _send_select(self, course_id, cls, xnm, xqm, kklxdm=None, *, stop_event=None, before_send=None, context=None):
         """提交选课。

@@ -1,11 +1,120 @@
 import sys
+import threading
+from concurrent.futures import ThreadPoolExecutor
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, mock_open, patch
 
 from course_grabber import courses
-from tests.test_selection_term import inputs
+from tests.test_selection_term import inputs, prime_monitor
+
+
+class GroupTests(unittest.TestCase):
+    def setUp(self):
+        self.request = Mock(return_value='{"flag":"1"}')
+        self.m = courses.CourseManager(SimpleNamespace(student_info={}, _req=self.request))
+        prime_monitor(self.m)
+        self.available = {'classes': [dict(jxb_id='J', remaining=1)]}
+        self.m._fetch_class_list = Mock(return_value=self.available)
+        gate = patch.object(courses, 'xk_gate')
+        gate.start()
+        self.addCleanup(gate.stop)
+
+    def add(self, ids, limit=1, group='G'):
+        for cid in ids:
+            self.assertTrue(self.m.add_course(cid, kklxdm='10', group_id=group, group_limit=limit)[0])
+            self.m.tasks[cid].status = courses.TaskStatus.RUNNING
+            self.m._stop_events[cid] = courses.MonitorRun('offline', '2', None)
+
+    def poll(self, cid):
+        return self.m._check_course(cid, self.m._stop_events[cid])
+
+    def test_three_choose_one_and_five_choose_two(self):
+        for ids, limit in [('ABC', 1), ('DEFGH', 2)]:
+            self.add(ids, limit, ids)
+            barrier = threading.Barrier(len(ids))
+            def read(*args, **kwargs):
+                barrier.wait(3)
+                return self.available
+            self.m._fetch_class_list.side_effect = read
+            with ThreadPoolExecutor(len(ids)) as pool:
+                results = list(pool.map(self.poll, ids))
+            self.assertEqual(sum(r['grabbed'] for r in results), limit)
+            self.assertEqual(sum(self.m._stop_events[i].is_set() for i in ids), len(ids) - limit)
+            self.assertEqual(self.request.call_count, limit)
+            self.request.reset_mock()
+
+    def test_pending_unknown_restart_and_independent_courses(self):
+        self.add('ABC')
+        self.add('D', group='other')
+        self.add('E', 0, '')
+        entered, release = threading.Event(), threading.Event()
+        def send(*args, **kwargs):
+            entered.set()
+            release.wait(3)
+            raise TimeoutError
+        self.request.side_effect = send
+        with ThreadPoolExecutor(1) as pool:
+            pending = pool.submit(self.poll, 'A')
+            try:
+                self.assertTrue(entered.wait(1))
+                self.m.remove_course('A')
+                self.assertFalse(self.m.add_course('A', group_id='other', group_limit=1)[0])
+                self.assertFalse(self.poll('B')['grabbed'])
+                self.assertEqual(self.request.call_count, 1)
+            finally:
+                release.set()
+            pending.result(2)
+        self.assertTrue(self.m._stop_events['C'].is_set())
+        self.request.side_effect = None
+        self.assertTrue(self.poll('D')['grabbed'])
+        self.assertTrue(self.poll('E')['grabbed'])
+        self.m.stop_monitoring()
+        items = [dict(course_id='B', kklxdm='10', group_id='G', group_limit=1)]
+        self.assertTrue(self.m.restore_plan(self.m._selection_context, items)[0])
+        self.assertFalse(self.m.start_task('B'))
+        self.assertEqual(self.m._submit_select('B', {'jxb_id': 'J'})['err'], 'group')
+        self.assertEqual(self.request.call_count, 3)
+
+    def test_cancel_before_send_releases_only_this_reservation(self):
+        self.add('AB')
+        def cancel():
+            self.assertEqual(self.m._submit_select('B', {'jxb_id': 'J'})['err'], 'group')
+            self.m.stop_task('A')
+        with patch.object(courses, 'xk_gate') as gate:
+            gate.return_value.__enter__.side_effect = cancel
+            self.assertFalse(self.poll('A')['grabbed'])
+        self.request.assert_not_called()
+        self.assertFalse(self.m._writes)
+        self.assertTrue(self.poll('B')['grabbed'])
+        self.request.assert_called_once()
+
+    def test_success_survives_removal_but_not_term_change(self):
+        self.add('AB')
+        self.assertTrue(self.poll('A')['grabbed'])
+        self.m.remove_course('A')
+        self.assertFalse(self.m.start_task('B'))
+        self.assertFalse(self.m.add_course('A', group_id='G', group_limit=2)[0])
+        self.m.remove_course('B')
+        prime_monitor(self.m, ('2026', '12'))
+        self.add('B')
+        self.assertTrue(self.poll('B')['grabbed'])
+        self.assertEqual(self.request.call_count, 2)
+
+    def test_ready_priority_and_definite_failure(self):
+        self.add('ABC')
+        self.request.side_effect = ['{"flag":"0"}', '{"flag":"1"}']
+        submit = self.m._submit_select
+        def race(cid, *args, **kwargs):
+            if cid == 'A':
+                self.assertFalse(self.poll('B')['grabbed'])
+                self.request.assert_not_called()
+            return submit(cid, *args, **kwargs)
+        with patch.object(self.m, '_submit_select', side_effect=race):
+            self.assertFalse(self.poll('A')['grabbed'])
+        self.assertTrue(self.poll('C')['grabbed'])
+        self.assertEqual([c.kwargs['data']['kch_id'] for c in self.request.call_args_list], ['A', 'C'])
 
 
 class MonitorPlanTests(unittest.TestCase):
@@ -103,6 +212,30 @@ class MonitorPlanTests(unittest.TestCase):
                 self.session._req.assert_not_called()
                 self.assertFalse(self.m._writes)
                 self.m.stop_monitoring()
+
+    def test_atomic_group_restore_and_order(self):
+        sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'course_grabber'))
+        self.addCleanup(sys.path.pop, 0)
+        with patch('builtins.open', mock_open(read_data='offline-test-key')):
+            import app
+        client = app.app.test_client()
+        with patch.object(app, '_cm', return_value=(self.session, self.m)):
+            snapshot = client.get('/api/tasks').get_json()
+            base = dict(owner=snapshot['owner'], xnm='2026', xqm='3', generation=snapshot['term']['generation'])
+            items = [dict(course_id=cid, mode='any', group_id='G', group_limit=2) for cid in 'BAC']
+            self.assertTrue(client.post('/api/tasks/restore', json=dict(base, items=items)).get_json()['ok'])
+            saved = client.get('/api/tasks').get_json()['tasks']
+            self.assertEqual([(t['course_id'], t['group_id'], t['group_limit']) for t in saved],
+                             [(cid, 'G', 2) for cid in 'BAC'])
+            self.assertFalse(self.m._threads)
+            for change in [dict(group_limit=v) for v in (1, True, 0, 11, '2', 2.0)] + [
+                    dict(group_id=''), dict(group_id=[]), dict(group_id='x'*33)]:
+                bad = items[:2] + [{**items[2], **change}]
+                self.assertFalse(client.post('/api/tasks/restore', json=dict(base, items=bad)).get_json()['ok'])
+                self.assertEqual(client.get('/api/tasks').get_json()['tasks'], saved)
+            self.assertFalse(client.post('/api/tasks/add', json=dict(base, course_id='D', mode='any',
+                                                                     group_id='G', group_limit=1)).get_json()['ok'])
+            self.session._req.assert_not_called()
 
     def test_restore_is_scoped_and_cannot_import_authority(self):
         sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'course_grabber'))

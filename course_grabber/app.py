@@ -455,6 +455,8 @@ def _plan_item(data):
     if isinstance(data.get('interval'), bool) or not MONITOR_MIN_INTERVAL <= interval <= threading.TIMEOUT_MAX:
         raise ValueError(f'监控间隔至少 {MONITOR_MIN_INTERVAL:g} 秒')
     item['interval'] = interval
+    item['group_id'] = data.get('group_id', '')
+    item['group_limit'] = data.get('group_limit', 0)
     mode = data.get('mode', 'single' if item['target_jxb_id'] else None)
     if mode == 'ordered' and not item['target_jxb_id']:
         choices = data.get('choices')
