@@ -1,5 +1,7 @@
 from flask import Flask, render_template, request, jsonify, session as fs
 from auth import JW_Session, ScheduleError, QueryError
+from academic_queries import query_academic
+from time import perf_counter
 from courses import CourseManager, MONITOR_MIN_INTERVAL
 from browser_selection import BrowserSelection
 import os, secrets, threading
@@ -651,19 +653,28 @@ def api_schedule():
 
 @app.route('/api/exams', methods=['POST'])
 def api_exams():
-    jw, cm = _cm()
-    if not jw:
-        return jsonify({'ok': False, 'error': 'Not logged in'})
-    d = request.json or {}
+    return _academic_query('exams')
+
+
+def _academic_query(kind):
+    started = perf_counter()
     try:
-        # 实测 2026-08-28：xqm=16 在本校恒返回 0 条，标准学期码只有 3/12
-        # （学校 12 -> 11 条、3 -> 8 条），故默认值由 16 改为 12
-        items = jw.get_exams(d.get('xnm', '2025'), d.get('xqm', '12'))
-        return jsonify({'ok': True, 'exams': items})
-    except QueryError as e:
-        return jsonify({'ok': False, 'error': str(e), 'code': e.code})
-    except Exception as e:
-        return jsonify({'ok': False, 'error': str(e), 'code': 'query_failed'})
+        jw, _ = _cm()
+        if jw is None:
+            raise QueryError('请先登录本人账号', code='session')
+        data = request.get_json(silent=True)
+        if not isinstance(data, dict):
+            raise QueryError('请选择学年和学期', code='invalid_term')
+        response = dict(ok=True, **query_academic(jw, kind, data.get('xnm'), data.get('xqm')))
+        if _cm()[0] is not jw or not jw.logged_in:
+            raise QueryError('登录状态已变化，请重新查询', code='session')
+    except QueryError as error:
+        response = dict(ok=False, error=str(error), code=error.code, error_kind=error.code)
+    except Exception:
+        response = dict(ok=False, error='查询失败，请稍后重试',
+                        code='query_failed', error_kind='query_failed')
+    response['elapsed_ms'] = round((perf_counter() - started) * 1000, 3)
+    return jsonify(response)
 
 @app.route('/api/schedule-ics', methods=['GET'])
 def api_schedule_ics():
@@ -682,17 +693,7 @@ def api_schedule_ics():
 
 @app.route('/api/scores', methods=['POST'])
 def api_scores():
-    jw, cm = _cm()
-    if not jw:
-        return jsonify({'ok': False, 'error': 'Not logged in'})
-    d = request.json or {}
-    try:
-        items = jw.get_scores(d.get('xnm', '2025'), d.get('xqm', '12'))
-        return jsonify({'ok': True, 'scores': items})
-    except QueryError as e:
-        return jsonify({'ok': False, 'error': str(e), 'code': e.code})
-    except Exception as e:
-        return jsonify({'ok': False, 'error': str(e), 'code': 'query_failed'})
+    return _academic_query('scores')
 
 if __name__ == '__main__':
     app.run(host='127.0.0.1', port=5000, debug=False)
