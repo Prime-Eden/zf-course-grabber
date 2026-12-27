@@ -277,6 +277,7 @@ class MonitorRun(threading.Event):
         self.confirmation = confirmation
         self.active_round = None
         self.read_started = None
+        self.detected_at = None
 
 
 @dataclass
@@ -511,6 +512,8 @@ class CourseManager:
                         block = self._block_cache.get((data['xkxnm'], data['xkxqm'], data['kklxdm']), {})
                         name = next((r['name'] for r in block.get('rows', [])
                                      if r.get('course_id') == data['kch_id'] and r.get('name')), '')
+                    if operation == 'write' and isinstance(stop_event, MonitorRun):
+                        permit.detected_at = stop_event.detected_at
                     text, err, retry_after = self.browser.request(data, name, permit)
                     if not err:
                         text, err, retry_after = self._classify_response(path, text, expect_json)
@@ -1362,6 +1365,8 @@ class CourseManager:
             if not self._is_current_run(course_id, stop_event):
                 return
             task = self.tasks[course_id]
+        if self.browser and not stop_event.is_set():
+            self.browser.warm_up()
         # 首查由读闸门错峰，后续按实际发起时间计周期，不累加响应耗时。
         delay = 0
         while not stop_event.wait(delay):
@@ -1479,6 +1484,8 @@ class CourseManager:
 
         if stop_event is not None and stop_event.is_set():
             return cancelled
+        if monitor:
+            stop_event.detected_at = time.monotonic()
         submit_kwargs = {"stop_event": stop_event} if stop_event is not None else {}
         select_payload = self._submit_select(
             course_id, selected_class,

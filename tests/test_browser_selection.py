@@ -1,8 +1,11 @@
+import asyncio
 import json
+import time
 import unittest
-from threading import Event, Thread
+from concurrent.futures import ThreadPoolExecutor
+from threading import Event, Thread, get_ident
 from types import SimpleNamespace
-from unittest.mock import Mock, patch
+from unittest.mock import AsyncMock, MagicMock, Mock, patch
 
 from course_grabber import browser_selection, courses
 from tests.test_selection_term import prime_monitor
@@ -98,3 +101,151 @@ class BrowserSelectionTests(unittest.TestCase):
             finally:
                 release.set()
                 worker.join(2)
+
+    def test_slow_read_allows_other_page_click_and_close_drains_receipt(self):
+        driver = browser_selection.BrowserSelection(self.jw, 2)
+        self.addCleanup(driver.close)
+        self.cm.browser = driver
+        entered, clicked, release = Event(), Event(), Event()
+        owners = set()
+        page = MagicMock(url=browser_selection.BASE_URL + courses.XK_INDEX)
+        page.is_closed.return_value = False
+        button = page.locator.return_value
+        button.get_attribute = AsyncMock(return_value="chooseCourseZzxk('B','B','C')")
+        button.is_enabled = AsyncMock(return_value=True)
+        button.click = AsyncMock(side_effect=lambda **kw: clicked.set())
+
+        async def wait_release():
+            owners.add(get_ident())
+            await asyncio.wait_for(asyncio.to_thread(release.wait, 3), 4)
+            return SimpleNamespace(status=200, text=AsyncMock(return_value='{"flag":"1"}'))
+
+        async def read(current, data, *args):
+            owners.add(get_ident())
+            if data['kch_id'] == 'slow':
+                entered.set()
+                await wait_release()
+                return '[]', '', 0
+            return '[{"jxb_id":"B","jxbrl":2,"yxzrs":1}]', '', 0
+
+        async def opening():
+            owners.add(get_ident())
+            driver._context = SimpleNamespace(new_page=AsyncMock(side_effect=[MagicMock(), page]))
+
+        driver._open = AsyncMock(side_effect=opening)
+        driver._read = read
+        driver._check_scope = AsyncMock()
+        receipt = page.expect_response.return_value.__aenter__.return_value
+        with patch.object(browser_selection, 'record_browser_timing') as timing, ThreadPoolExecutor(2) as pool:
+            driver.warm_up()
+            driver.warm_up()
+            driver._warming.result(1)
+            driver._context.new_page.assert_not_awaited()
+            slow = pool.submit(driver.request, {'kch_id': 'slow'}, '', lambda _: True)
+            try:
+                self.assertTrue(entered.wait(1))
+                receipt.value = wait_release()
+                fast = pool.submit(self.poll)
+                self.assertTrue(clicked.wait(1))
+                self.assertFalse(slow.done())
+                driver.close()
+            finally:
+                release.set()
+            self.assertTrue(fast.result(2)['grabbed'])
+            self.assertEqual(slow.result(2)[0], '[]')
+            self.assertEqual({c.args[0] for c in timing.call_args_list},
+                             {'queue', 'classes', 'detect_click', 'receipt'})
+        driver._open.assert_awaited_once()
+        button.click.assert_awaited_once()
+        self.assertEqual(len(owners), 1)
+
+    def test_same_page_serializes_and_rechecks_cancellation(self):
+        driver = browser_selection.BrowserSelection(self.jw, 2)
+        self.addCleanup(driver.close)
+        driver._context = SimpleNamespace(new_page=AsyncMock(return_value=MagicMock()))
+        entered, release, cancelled = Event(), Event(), Event()
+
+        async def read(*args):
+            entered.set()
+            await asyncio.to_thread(release.wait, 2)
+            return '[]', '', 0
+
+        driver._read = read
+        with ThreadPoolExecutor(2) as pool:
+            first = pool.submit(driver.request, {'kch_id': 'A'}, '', lambda _: True)
+            try:
+                self.assertTrue(entered.wait(1))
+                second = pool.submit(driver.request, {'kch_id': 'A', 'jxb_ids': 'B'}, '',
+                                     lambda _: not cancelled.is_set())
+                driver.request({'kch_id': 'B'}, '', lambda _: False)
+                self.assertFalse(second.done())
+                cancelled.set()
+            finally:
+                release.set()
+            self.assertEqual(first.result(1)[0], '[]')
+            self.assertEqual(second.result(1)[1], 'cancelled')
+
+    def test_local_preflight_stops_before_launch(self):
+        driver = browser_selection.BrowserSelection(self.jw, 2)
+        self.addCleanup(driver.close)
+        driver._open = AsyncMock()
+        for missing, error in [('edge', 'page'), ('playwright', 'playwright'), ('session_ready', 'session')]:
+            state = dict(edge=True, playwright=True, session_ready=True)
+            state[missing] = False
+            self.jw.browser_startup_check = Mock(return_value=state)
+            self.assertEqual(driver.request({}, '', lambda _: True)[1], error)
+        driver._open.assert_not_awaited()
+
+
+def measure_queue(driver_type):
+    """单独运行。仅替换页面 I/O，保留实际线程、浏览器队列及全局闸门。"""
+    import inspect
+    from statistics import median
+
+    clock = time.perf_counter
+    for count in (1, 2, 3):
+        samples = []
+        for _ in range(5):
+            driver = driver_type(SimpleNamespace(logged_in=True), 10)
+            stamps = {}
+
+            def begin(data):
+                action = data.get('jxb_ids', data['kch_id'])
+                stamps[action] = clock()
+                return dict(A=.140, B=.300, C=.080, W=.020)[action]
+
+            async def asynchronous(data, *args):
+                await asyncio.sleep(begin(data))
+
+            def synchronous(data, *args):
+                time.sleep(begin(data))
+
+            driver._act = asynchronous if inspect.iscoroutinefunction(driver._act) else synchronous
+
+            def run(cid):
+                data = dict(xkxnm='1', xkxqm='1', xklc='1', kklxdm='1', xkkz_id='1', kch_id=cid)
+                with courses.xk_gate():
+                    driver.request(data, '', lambda _: True)
+                if cid == 'A':
+                    stamps['found'] = clock()
+                    with courses.xk_gate(urgent=True):
+                        driver.request(dict(data, jxb_ids='W'), '', lambda _: True)
+                    stamps['done'] = clock()
+
+            try:
+                with ThreadPoolExecutor(count) as pool:
+                    start = clock()
+                    jobs = []
+                    for cid in 'ABC'[:count]:
+                        jobs.append(pool.submit(run, cid))
+                        time.sleep(.005)
+                    for job in jobs:
+                        job.result(4)
+                    samples.append((stamps['W'] - stamps['found'], stamps['done'] - start, clock() - start))
+            finally:
+                driver.close()
+        print(count, 'queue/A/total ms', [round(median(col) * 1000, 3) for col in zip(*samples)])
+
+
+if __name__ == '__main__':
+    measure_queue(browser_selection.BrowserSelection)
