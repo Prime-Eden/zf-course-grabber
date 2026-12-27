@@ -1,0 +1,198 @@
+<style>
+#planTools{margin:auto;width:min(760px,96vw);max-height:90dvh;overflow:auto;padding:18px;border:1px solid var(--border);border-radius:10px;background:var(--surface);color:var(--text);font:13px/1.6 var(--font)}
+#planTools::backdrop{background:rgba(15,23,42,.4)}
+#planTools header,#planTools nav,#planTools footer,#planTools .pt-row{display:flex;align-items:center;flex-wrap:wrap;gap:8px}
+#planTools header{justify-content:space-between;margin-bottom:12px}
+#planTools h2{font-size:17px}#planTools h3{font-size:14px;margin:14px 0 8px}
+#planTools p,#planTools small{color:var(--text-2)}
+#planTools label{display:inline-flex;align-items:center;gap:5px}
+#planTools input:not([type=checkbox]),#planTools select{max-width:100%;min-width:0;background:var(--raised);color:var(--text);border:1px solid var(--border);border-radius:4px;padding:5px;font:inherit}
+#planTools input[type=text]{width:120px}#planTools input[type=number]{width:60px}
+#planTools .pt-row{padding:10px 0;border-bottom:1px solid var(--border)}
+#planTools .pt-name{flex:1 1 150px;overflow-wrap:anywhere}#planTools .pt-name small{display:block}
+#planTools .pt-result{padding:12px 0;border-bottom:1px solid var(--border)}
+#planTools .pt-result ul{padding-left:20px;margin:6px 0}
+#planTools footer{margin-top:14px}#planTools [role=status]{margin-top:12px;white-space:pre-wrap;overflow-wrap:anywhere}
+#planTools button:focus-visible,#planTools input:focus-visible{outline:2px solid var(--brand);outline-offset:2px}
+@media(max-width:600px){ #planTools{padding:12px}#planTools button{min-height:40px}#planTools .pt-name{flex-basis:100%}}
+</style>
+<dialog id="planTools" aria-labelledby="planToolsTitle">
+  <header><h2 id="planToolsTitle">计划分组与搭配</h2><button type="button" data-close>关闭</button></header>
+  <nav aria-label="计划工具"><button type="button" data-tab="groups">分组与顺序</button><button type="button" data-tab="schedule">搭配排课</button></nav>
+  <section data-section="groups">
+    <h3>计划顺序</h3><p>同组达到上限即停止继续选入。上移优先，满班或慢查不会阻塞后面的课程。留空组名沿用逐门选课。</p>
+    <div data-group-rows></div>
+    <footer><button type="button" data-save-groups>确认保存分组与顺序</button></footer>
+  </section>
+  <section data-section="schedule" hidden>
+    <h3>参与搭配的课程</h3><p>从当前计划及课程库中勾选。搭配组同名表示备选，组间各选一门一班，最多三组。结果只作本地规划。修改计划分组后请先保存。</p>
+    <div data-candidates></div>
+    <h3>禁排时段</h3>
+    <div class="pt-row"><label>周几<select data-day><option value="1">一</option><option value="2">二</option><option value="3">三</option><option value="4">四</option><option value="5">五</option><option value="6">六</option><option value="7">日</option></select></label>
+      <label>起始节<input type="number" data-start min="1" max="12" value="1"></label><label>结束节<input type="number" data-end min="1" max="12" value="2"></label>
+      <label>周次<input type="text" data-weeks placeholder="留空为整学期"></label><button type="button" data-add-block>添加禁排</button>
+    </div><small>周次用逗号分隔，例如 1,3,5。禁排作为硬约束，少早八作为软偏好。</small>
+    <div data-blocks></div>
+    <p><label><input type="checkbox" data-held checked>将课表已预留的节次用作禁排</label></p>
+    <p><label><input type="checkbox" data-early>尽量少早八</label></p>
+    <button type="button" data-recommend>生成搭配建议</button>
+    <div data-results></div>
+  </section>
+  <p data-status role="status" aria-live="polite"></p>
+</dialog>
+<script>
+const planningClasses=new Map();
+function rememberPlanningClasses(course,classes){
+  planningClasses.set(selectionTermKey+'|'+course.kklxdm+'|'+course.course_id,classes);
+}
+function planningItem(task){
+  const item={course_id:task.course_id,course_name:task.course_name||task.name||task.course_id,kklxdm:task.kklxdm||'',group_id:task.group_id||'',group_limit:task.group_limit||0};
+  if(task.interval!=null)item.interval=task.interval;
+  if(task.choices?.length)return {...item,mode:'ordered',choices:[...task.choices]};
+  return task.target_jxb_id?{...item,mode:'single',target_jxb_id:task.target_jxb_id}:{...item,mode:'any'};
+}
+const planTools=(()=>{
+  const dialog=document.getElementById('planTools'),find=s=>dialog.querySelector(s);
+  let snapshot=null,draft=[],candidates=[],blocked=[],offer=null,busy=false;
+  const status=message=>find('[data-status]').textContent=message;
+  const fingerprint=d=>JSON.stringify([d.owner,d.term.xnm,d.term.xqm,d.term.generation,d.tasks.map(t=>[t.task_id,t.group_id,t.group_limit,t.status])]);
+  function tab(name){
+    dialog.querySelectorAll('[data-section]').forEach(el=>el.hidden=el.dataset.section!==name);
+    dialog.querySelectorAll('[data-tab]').forEach(el=>el.setAttribute('aria-pressed',el.dataset.tab===name));
+  }
+  function groupRows(){
+    find('[data-group-rows]').innerHTML=draft.map((item,i)=>'<div class="pt-row" data-row="'+i+'"><span class="pt-name">'+(i+1)+' · '+esc(item.course_name)+'</span>'+
+      '<label>组名<input type="text" data-group maxlength="32" value="'+esc(item.group_id)+'"></label><label>上限<input type="number" data-limit min="1" max="10" value="'+(item.group_limit||1)+'"></label>'+
+      '<button type="button" data-move="-1" '+(!i?'disabled':'')+' aria-label="上移'+esc(item.course_name)+'">上移</button><button type="button" data-move="1" '+(i===draft.length-1?'disabled':'')+' aria-label="下移'+esc(item.course_name)+'">下移</button></div>').join('')||'<p>暂无计划，请先从课程库加入课程。</p>';
+    find('[data-save-groups]').disabled=!draft.length;
+  }
+  function collectGroups(){
+    dialog.querySelectorAll('[data-row]').forEach(row=>{
+      const item=draft[Number(row.dataset.row)];
+      item.group_id=row.querySelector('[data-group]').value.trim();
+      item.group_limit=item.group_id?Number(row.querySelector('[data-limit]').value):0;
+    });
+    const groups=new Map();
+    draft.forEach(item=>{
+      if(item.group_id&&(!Number.isInteger(item.group_limit)||item.group_limit<1||item.group_limit>10))throw Error('分组上限须为 1 至 10 的整数');
+      if(groups.has(item.group_id)&&groups.get(item.group_id)!==item.group_limit)throw Error('同组课程请填写相同上限');
+      if(item.group_id)groups.set(item.group_id,item.group_limit);
+    });
+  }
+  function candidateRows(){
+    const courses=new Map((lastSearchData?.courses||[]).map(c=>[c.course_id,{...c,kklxdm:c.kklxdm||''}]));
+    candidates=[];
+    for(const task of snapshot.tasks){
+      const course=courses.get(task.course_id)||{};
+      candidates.push({...course,...planningItem(task),name:task.course_name,group:task.group_id||'',checked:true});
+      courses.delete(task.course_id);
+    }
+    for(const course of courses.values())candidates.push({...course,name:course.name,checked:false,group:''});
+    find('[data-candidates]').innerHTML=candidates.map((c,i)=>'<div class="pt-row"><label class="pt-name"><input type="checkbox" data-pick="'+i+'" '+(c.checked?'checked':'')+'>'+esc(c.name||c.course_id)+'</label><label>搭配组<input type="text" data-choice="'+i+'" maxlength="32" value="'+esc(c.group)+'" placeholder="留空为独立课程"></label></div>').join('')||'<p>暂无课程，请先查询课程库或恢复计划。</p>';
+  }
+  function blocks(){
+    find('[data-blocks]').innerHTML=blocked.map((b,i)=>'<div class="pt-row">周'+b.day+' · 第 '+b.periods.join(',')+' 节 · '+(b.weeks?'第 '+b.weeks.join(',')+' 周':'整学期')+'<button type="button" data-delete-block="'+i+'">移除</button></div>').join('');
+  }
+  async function open(name){
+    if(busy)return;
+    dialog.showModal();tab(name);status('正在读取当前计划…');
+    try{
+      snapshot=await refreshTasks();
+      if(!snapshot?.ok)throw Error('无法读取计划，请先登录并确认学期');
+      draft=snapshot.tasks.map(planningItem);groupRows();candidateRows();blocked=[];blocks();offer=null;find('[data-results]').replaceChildren();
+      status(snapshot.monitoring?'请先停止监控，再修改计划。可先查看搭配。':'更改只保存计划，启动仍需单独确认。');
+    }catch(e){status(e.message);snapshot=null}
+  }
+  async function replace(items,question){
+    if(!snapshot)throw Error('请重新打开计划工具');
+    const current=await refreshTasks();
+    if(!current?.ok)throw Error('任务同步失败，未修改计划');
+    if(current.monitoring)throw Error('请先停止监控，再修改计划');
+    if(fingerprint(current)!==fingerprint(snapshot))throw Error('计划已变化，请关闭并重新打开工具核对');
+    if(!confirm(question+'\n'+items.map(i=>i.course_name).join('、')+'\n仅替换待启动计划，不会授权、监控或选退课。'))return;
+    const result=await taskPost('tasks/restore',{owner:current.owner,xnm:current.term.xnm,xqm:current.term.xqm,generation:current.term.generation,items});
+    if(!result.ok)throw Error(result.message||'计划保存失败');
+    const updated=await refreshTasks(true);
+    if(!updated?.ok)throw Error('计划已更新，但读取或本地保存失败，请刷新核对');
+    snapshot=updated;draft=updated.tasks.map(planningItem);groupRows();candidateRows();offer=null;find('[data-results]').replaceChildren();rerenderResults();status(result.message||'计划已保存，启动仍需手动确认');
+  }
+  function request(){
+    const groups=new Map(),involved=[];
+    dialog.querySelectorAll('[data-pick]:checked').forEach(input=>{
+      const i=Number(input.dataset.pick),c=candidates[i];
+      const group=find('[data-choice="'+i+'"]').value.trim();
+      const key=group?'group:'+group:'course:'+c.course_id;
+      if(!groups.has(key))groups.set(key,{id:key,name:group||c.name,courses:[]});
+      const preferred=c.choices?.length?c.choices:c.target_jxb_id?[c.target_jxb_id]:[];
+      let classes=planningClasses.get(selectionTermKey+'|'+c.kklxdm+'|'+c.course_id)||c.classes||[];
+      if(!classes.length)classes=preferred.map(id=>({jxb_id:id,time:'',weeks:''}));
+      groups.get(key).courses.push({course_id:c.course_id,name:c.name,kklxdm:c.kklxdm,preferred_class_ids:preferred,classes:classes.map(cl=>({jxb_id:cl.jxb_id,time:cl.time||'',weeks:cl.weeks||''}))});
+      involved.push(c.course_id);
+    });
+    if(!groups.size||groups.size>3)throw Error('请勾选 1 至 3 个搭配组，同名组为备选');
+    const constraints=blocked.map(b=>({...b}));
+    if(find('[data-held]').checked)for(const key of heldSlots){
+      const [day,period]=key.split('-').map(Number);constraints.push({day,periods:[period]});
+    }
+    const reserved=snapshot.tasks.filter(t=>!involved.includes(t.course_id)).map(t=>{
+      const course=candidates.find(c=>c.course_id===t.course_id);
+      const classes=planningClasses.get(selectionTermKey+'|'+t.kklxdm+'|'+t.course_id)||course?.classes||[];
+      const id=t.target_jxb_id||(t.choices?.length===1?t.choices[0]:'');
+      const detail=classes.find(c=>c.jxb_id===id);
+      return {course_id:t.course_id,jxb_id:id,time:detail?.time||'',weeks:detail?.weeks||''};
+    });
+    return {involved,payload:{choices:[...groups.values()],selected_complete:xkLoaded,selected:xkLoaded?xkEvents.map(c=>({...c,jxb_id:c.class_id||c.jxb_id||''})):[],reserved,blocked:constraints,preferences:{avoid_early:find('[data-early]').checked}}};
+  }
+  function showResults(data){
+    const target=find('[data-results]');
+    const labels={feasible:'可搭配',needs_review:'资料不足，待核对',no_solution:'未找到满足约束的搭配'};
+    const warnings=[...(data.warnings||[]),...(!xkLoaded?['尚未同步已选课表，无法核对与已有课程的冲突']:[])];
+    target.innerHTML='<h3>'+esc(labels[data.status]||data.status||'搭配结果')+'</h3>'+warnings.map(w=>'<p>'+esc(w)+'</p>').join('')+
+      (data.recommendations||[]).map((r,i)=>'<article class="pt-result"><b>搭配 '+(i+1)+' · '+esc(labels[r.status]||r.status)+'</b><ul>'+r.choices.map(c=>'<li>'+esc(c.name||c.course_id)+' · 班 '+esc(c.jxb_id)+'</li>').join('')+'</ul>'+[...(r.reasons||[]),...(r.warnings||[])].map(w=>'<p>'+esc(w)+'</p>').join('')+'<small>班序代价 '+esc(r.score?.priority_penalty??'—')+' · 早八 '+esc(r.score?.early_eight??'—')+'</small> <button type="button" data-apply="'+i+'">确认采用此搭配</button></article>').join('')+
+      (data.conflicts||[]).map(c=>'<p>冲突 · '+esc(c.course_id)+' / '+esc(c.jxb_id)+' · '+esc(c.reason)+'</p>').join('');
+  }
+  async function act(button){
+    if(busy)return;
+    if(button.hasAttribute('data-close')){dialog.close();return}
+    if(button.dataset.tab){tab(button.dataset.tab);return}
+    if(!snapshot)throw Error('请重新打开工具并读取计划');
+    if(button.dataset.move){
+      collectGroups();const from=Number(button.closest('[data-row]').dataset.row),to=from+Number(button.dataset.move);
+      [draft[from],draft[to]]=[draft[to],draft[from]];groupRows();return;
+    }
+    if(button.hasAttribute('data-add-block')){
+      const start=Number(find('[data-start]').value),end=Number(find('[data-end]').value),raw=find('[data-weeks]').value.trim();
+      const weeks=raw?raw.split(/[,，]/).map(Number):null;
+      if(!Number.isInteger(start)||!Number.isInteger(end)||start<1||end>12||end<start||weeks?.some(w=>!Number.isInteger(w)||w<1||w>53))throw Error('请核对节次 1 至 12 和周次 1 至 53');
+      blocked.push({day:Number(find('[data-day]').value),periods:Array.from({length:end-start+1},(_,i)=>start+i),...(weeks?{weeks}: {})});blocks();offer=null;find('[data-results]').replaceChildren();return;
+    }
+    if(button.hasAttribute('data-delete-block')){blocked.splice(Number(button.dataset.deleteBlock),1);blocks();offer=null;find('[data-results]').replaceChildren();return}
+    busy=true;button.disabled=true;
+    try{
+      if(button.hasAttribute('data-save-groups')){collectGroups();await replace(draft,'确认保存这 '+draft.length+' 门的分组与顺序？')}
+      if(button.hasAttribute('data-recommend')){
+        const input=request();status('正在计算本地搭配…');offer=null;find('[data-results]').replaceChildren();
+        const data=await taskPost('schedule/recommend',input.payload);
+        if(!data.ok)throw Error(data.message||data.error||'搭配计算失败');
+        if(JSON.stringify(input.payload)!==JSON.stringify(request().payload))throw Error('排课条件已变化，请重新生成搭配');
+        offer={...input,data};showResults(data);status('结果已生成。资料不足的班级请先核对时间周次，再决定是否采用。');
+      }
+      if(button.hasAttribute('data-apply')){
+        if(!offer)throw Error('请先重新生成搭配');
+        const result=offer.data.recommendations[Number(button.dataset.apply)];
+        const keep=snapshot.tasks.filter(t=>!offer.involved.includes(t.course_id)).map(planningItem);
+        const additions=result.choices.map(choice=>{
+          const source=candidates.find(c=>c.course_id===choice.course_id);
+          return {...planningItem(source),mode:'single',choices:undefined,target_jxb_id:choice.jxb_id};
+        });
+        await replace([...keep,...additions],'确认采用此搭配，替换参与排课的课程并保留其他计划？'+(result.status==='needs_review'?'\n此搭配资料不足，仍需核对时间与周次。':''));
+      }
+    }finally{busy=false;button.disabled=false}
+  }
+  dialog.onclick=e=>{const button=e.target.closest('button');if(button)act(button).catch(e=>status(e.message))};
+  dialog.oncancel=e=>{if(busy)e.preventDefault()};
+  dialog.addEventListener('change',()=>{offer=null;find('[data-results]').replaceChildren()});
+  return {open};
+})();
+function openPlanTools(tab){return planTools.open(tab)}
+</script>

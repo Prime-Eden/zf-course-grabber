@@ -476,6 +476,7 @@ input[type=checkbox],input[type=radio]{accent-color:var(--brand)}
 <nav class="jump" aria-label="快速定位"><a href="#xkSchedulePanel">周课表</a><a href="#taskPanel">任务</a><a href="#catalogPanel">课程库</a><a href="#activity">动态</a></nav>
 <div class="dual">
 <section class="panel" id="taskPanel">
+  <div class="panel-h"><button type="button" onclick="openPlanTools('groups')">分组与顺序</button><button type="button" onclick="openPlanTools('schedule')">搭配排课</button></div>
   <div class="panel-h"><svg class="ui-icon" aria-hidden="true"><use href="#ui-tasks"/></svg>选课任务 <span id="taskCount" class="sub"></span>
     <button class="push" onclick="restorePlan()"><svg class="ui-icon" aria-hidden="true"><use href="#ui-history"/></svg>恢复计划</button>
     <button onclick="document.getElementById('displayOptions').showModal()"><svg class="ui-icon" aria-hidden="true"><use href="#ui-tune"/></svg>监视项</button>
@@ -1207,6 +1208,7 @@ async function toggleClasses(cid,idx,planning=false){
   renderChoices(cls);
 }catch(e){if(current())box.innerHTML='<div class="empty">查询异常：'+esc(e.message)+'</div>'}
 function renderChoices(cls){
+  rememberPlanningClasses(co,cls);
   box.innerHTML='<div style="display:flex;flex-wrap:wrap;gap:6px;justify-content:space-between;align-items:center;margin-bottom:6px"><b>'+(planning?'课程列表班号 · 无实时余量':'班级详情')+'（'+cls.length+' 个）</b><span>'
     +'<label title="随计划保存，实际受调度及冷却影响">监控间隔 <select data-period><option value="">系统默认</option><option value="1">1 秒</option><option value="3">3 秒</option><option value="10">10 秒</option></select></label> '
     +'<button class="btn-pri" data-ordered disabled>按勾选顺序加入</button> <button data-any>不限班</button> '
@@ -1355,7 +1357,7 @@ async function readTasks(save){
     if(save){
       const {xnm,xqm}=d.term;
       const items=tasks.filter(t=>t.xnm===xnm&&t.xqm===xqm).map(t=>{
-        const base={course_id:t.course_id,course_name:t.course_name,kklxdm:t.kklxdm,interval:t.interval};
+        const base={course_id:t.course_id,course_name:t.course_name,kklxdm:t.kklxdm,interval:t.interval,group_id:t.group_id||'',group_limit:t.group_limit||0};
         if(t.choices.length)return {...base,mode:'ordered',choices:t.choices};
         return t.target_jxb_id?{...base,mode:'single',target_jxb_id:t.target_jxb_id}:{...base,mode:'any'};
       });
@@ -1397,6 +1399,7 @@ function renderTasks(){
     const logs=(t.log||[]).slice(-60).map(esc).join('\n');
     return '<article class="task-item"><div><b>'+esc(t.course_name||t.course_id)+'</b>'+
       '<span class="task-state '+esc(t.status)+'">'+esc(labels[t.status]||t.status)+'</span>'+
+      (t.group_id?'<small>组 '+esc(t.group_id)+' · 已选 '+tasks.filter(x=>x.group_id===t.group_id&&x.status==='success').length+' / '+esc(t.group_limit)+' · '+tasks.filter(x=>x.group_id===t.group_id).length+' 门候选</small>':'')+
       '<div class="task-fields"><small data-field="choices">'+esc(t.choices.length?t.choices.join(' → '):t.target_jxb_id||'不限班')+'</small>'+
       '<small data-field="attempts">尝试 '+esc(t.attempts)+' 次</small>'+
       '<small data-field="checked">检查 '+time+'</small>'+
@@ -1888,6 +1891,7 @@ window.addEventListener('DOMContentLoaded',initPlanner);
 </script>
 {% include 'week.html' %}
 {% include 'focus.html' %}
+{% include 'plan_tools.html' %}
 </body>
 
 </html>
