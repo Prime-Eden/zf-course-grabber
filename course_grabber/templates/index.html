@@ -246,7 +246,6 @@ input[type=checkbox],input[type=radio]{accent-color:var(--brand)}
 
 .exam-meta span{display:inline-flex;align-items:center;gap:5px;padding:5px 10px;border-radius:var(--radius-s);background:var(--bg);color:var(--text-2);font-size:12px;line-height:1.4}
 
-.exam-empty{text-align:center;color:var(--text-3);padding:40px 16px;font-size:14px}
 
 .ics-section{margin-top:var(--s5);border-top:1px solid var(--border);padding-top:var(--s4)}
 
@@ -597,15 +596,16 @@ input[type=checkbox],input[type=radio]{accent-color:var(--brand)}
 
 <div class="exam-toolbar">
 
-<select id="scXn" onchange="loadScores()"><option value="2025" selected>2025-2026</option><option value="2026">2026-2027</option><option value="2027">2027-2028</option><option value="2028">2028-2029</option></select>
+<select id="scXn" aria-label="成绩学年" onchange="loadScores()"></select>
 
 <span class="sem-radios"><label><input type="radio" name="scXq" value="3" onchange="loadScores()"> 第1学期</label><label><input type="radio" name="scXq" value="12" checked onchange="loadScores()"> 第2学期</label></span>
 
-<button class="exam-btn" onclick="loadScores()">📊 查询成绩</button>
+<button class="exam-btn" onclick="loadScores()">查询成绩</button>
 
 </div>
 
-<div class="exam-list" id="scoreList"><div class="exam-empty">📊 暂无成绩</div></div>
+<p class="query-status" role="status"></p>
+<div class="exam-list" id="scoreList"></div>
 
 </div></div>
 
@@ -613,15 +613,16 @@ input[type=checkbox],input[type=radio]{accent-color:var(--brand)}
 
 <div class="exam-toolbar">
 
-<select id="exXn" onchange="loadExams()"><option value="2025">2025-2026</option><option value="2026" selected>2026-2027</option><option value="2027">2027-2028</option><option value="2028">2028-2029</option></select>
+<select id="exXn" aria-label="考试学年" onchange="loadExams()"></select>
 
 <span class="sem-radios"><label><input type="radio" name="exXq" value="3" onchange="loadExams()"> 第1学期</label><label><input type="radio" name="exXq" value="12" checked onchange="loadExams()"> 第2学期</label></span>
 
-<button class="exam-btn" onclick="loadExams()">📅 查询考试</button>
+<button class="exam-btn" onclick="loadExams()">查询考试</button>
 
 </div>
 
-<div class="exam-list" id="examList"><div class="exam-empty">📌 暂无考试安排</div></div>
+<p class="query-status" role="status"></p>
+<div class="exam-list" id="examList"></div>
 
 </div></div>
 
@@ -743,6 +744,7 @@ function renderHealthStrip(h){
 async function refreshAll(force=true){
   const h=await getHealth(force);
   loadCategories(h);
+  if(!monitoring||syncFailed)refreshTasks();
   if(activePage==='xk'){
     doSearch();
     if(!xkLoaded)syncXkSchedule();
@@ -775,7 +777,21 @@ async function doLogin(){
   finally{pwd.value='';btn.disabled=false;btn.textContent='登录'}
 }
 
-async function showMain(health){document.getElementById('loginSec').classList.add('hidden');document.getElementById('mainWrap').classList.remove('hidden');document.getElementById('topnav').style.display='flex';loadCategories(health||await getHealth(true));navTo('xk');startPoll();if(!xkLoaded){syncXkSchedule()}}
+async function showMain(health){
+  document.getElementById('loginSec').classList.add('hidden');
+  document.getElementById('mainWrap').classList.remove('hidden');
+  document.getElementById('topnav').style.display='flex';
+  // 会话恢复期间若已展开目录，继续使用原来的筛选和候选。
+  const planner=document.getElementById('planner');
+  if(planner.open){
+    planner.close();
+    document.getElementById('openPlannerMain').click();
+  }
+  loadCategories(health||await getHealth(true));
+  navTo('xk');
+  refreshTasks();
+  if(!xkLoaded)syncXkSchedule();
+}
 
 const workspace=document.getElementById('page-xk');
 const viewButtons=document.querySelectorAll('.views button');
@@ -880,7 +896,11 @@ function navTo(page,load=true){
 
 async function doLogout(){try{await fetch('/api/logout',{method:'POST'})}catch(e){}location.reload()}
 
-function startPoll(){if(pollTimer)clearInterval(pollTimer);refreshTasks();pollTimer=setInterval(refreshTasks,3000)}
+// 只读取本机任务快照，不调整教务请求间隔。
+document.addEventListener('visibilitychange',()=>{
+  clearTimeout(pollTimer);
+  if(loggedIn&&!document.hidden&&!taskRequest)refreshTasks();
+});
 
 let entryBlock='';
 function loadCategories(h){
@@ -1222,14 +1242,30 @@ async function restorePlan(){
   }catch(e){alert(e.message)}
 }
 
-let displayedPlan=null,syncFailed=false,lastSync=null;
+let displayedPlan=null,syncFailed=false,lastSync=null,taskRequest=null;
 async function refreshTasks(save=false){
+  clearTimeout(pollTimer);
+  // 写操作后的读取要排在先前快照之后，不能复用写入前的结果。
+  const request=(taskRequest||Promise.resolve()).then(()=>readTasks(save));
+  taskRequest=request;
+  try{return await request}
+  finally{
+    if(taskRequest===request){
+      taskRequest=null;
+      if(monitoring&&!document.hidden)pollTimer=setTimeout(refreshTasks,syncFailed?3000:1000);
+    }
+  }
+}
+async function readTasks(save){
+  const startedAt=performance.now();
+  const sync=document.getElementById('syncTime');
+  const slow=setTimeout(()=>{sync.textContent='任务同步已超过 3 秒，等待响应…'},3000);
   try{
     const d=await (await fetch('/api/tasks')).json();
     if(!d.ok)throw Error('请重新登录');
     tasks=d.tasks;monitoring=d.monitoring;syncFailed=false;
     lastSync=new Date();
-    document.getElementById('syncTime').textContent='任务同步 '+lastSync.toLocaleTimeString('zh-CN',{hour12:false});
+    sync.textContent='任务同步 '+lastSync.toLocaleTimeString('zh-CN',{hour12:false})+' · '+Math.round(performance.now()-startedAt)+' ms';
     displayedPlan={owner:d.owner,xnm:d.term.xnm,xqm:d.term.xqm,task_ids:tasks.map(t=>t.task_id)};
     renderTasks();updateMonUI();
     if(save){
@@ -1245,10 +1281,10 @@ async function refreshTasks(save=false){
     return d;
   }catch(e){
     syncFailed=true;
-    document.getElementById('syncTime').textContent='任务同步失败';
+    sync.textContent='任务同步失败，请刷新状态';
     updateMonUI();
     if(save)alert('队列已变更，本地计划保存失败：'+e.message);else logAdd(e.message);
-  }
+  }finally{clearTimeout(slow)}
 }
 
 let lastTaskMarkup;
@@ -1335,6 +1371,7 @@ async function startMon(){
       d=await taskPost('monitor/start',{...plan,confirmation:d.confirmation});
     }
     if(!d.ok){if(d.error==='risk_not_accepted')riskAccepted=false;throw Error(d.message||'启动失败')}
+    monitoring=true;
     logAdd(d.message+'，目标第'+phase+'阶段');await refreshTasks();
   }catch(e){alert(e.message)}finally{starting=false;updateMonUI()}
 }
@@ -1416,15 +1453,139 @@ function renderSchedule(){
 
 document.querySelectorAll('#fieldFilter input').forEach(function(cb){cb.addEventListener('change',renderSchedule)});
 
-function examVal(it,keys){for(const k of keys){if(it[k])return it[k]}return ''}
+function academicQuery(kind,prefix,listId,label,renderRow){
+  const years=document.getElementById(prefix+'Xn');
+  const panel=years.closest('.exam-page');
+  const button=panel.querySelector('.exam-btn');
+  const status=panel.querySelector('.query-status');
+  const list=document.getElementById(listId);
+  const month=new Date().getMonth()+1;
+  const first=month>=9||month===1;
+  for(let y=year+1;y>=year-8;y--)years.add(new Option(y+'–'+(y+1)+' 学年',String(y)));
+  years.value=String(month>=9?year:year-1);
+  panel.querySelector('input[value="'+(first?'3':'12')+'"]').checked=true;
+  let pending;
+  const errors={
+    session:'登录已失效，请重新登录。',
+    network:'暂时无法连接教务系统，请稍后重试。',
+    invalid_response:'教务返回的资料格式异常，请稍后重试。',
+    invalid_term:'学年或学期无效，请重新选择。',
+    busy:'教务系统繁忙，请稍后重试。',
+    denied:'教务系统拒绝了查询，请到官网核实访问权限。',
+    incomplete:'查询结果不完整，请稍后重新查询。',
+    query_failed:'查询失败，请稍后重试。'
+  };
+  return async function(){
+    const term={xnm:years.value,xqm:panel.querySelector('input:checked').value};
+    const key=JSON.stringify(term);
+    if(pending?.key===key)return;
+    pending?.controller.abort();
+    const controller=new AbortController();
+    const request={controller,key};
+    pending=request;
+    const started=performance.now();
+    const slow=setTimeout(()=>{
+      if(request===pending)status.textContent='查询已超过 3 秒，仍在等待教务响应…';
+    },3000);
+    button.disabled=true;
+    list.setAttribute('aria-busy','true');
+    list.replaceChildren();
+    status.dataset.state='loading';
+    status.textContent='正在查询'+label+'…';
+    let serverMs;
+    try{
+      const response=await fetch('/api/'+kind,{method:'POST',headers:{'Content-Type':'application/json'},body:key,signal:controller.signal});
+      const data=await response.json();
+      if(pending!==request)return;
+      if(Number.isFinite(data?.elapsed_ms)&&data.elapsed_ms>=0)serverMs=data.elapsed_ms;
+      if(!response.ok||data?.ok!==true){
+        throw Error(errors[data?.error_kind||data?.code]||data?.error||errors.invalid_response);
+      }
+      const rows=data[kind];
+      if(data.term&&(String(data.term.xnm)!==term.xnm||String(data.term.xqm)!==term.xqm)){
+        throw Error('返回学期与所选学期不一致，请重新查询。');
+      }
+      if(!Array.isArray(rows)||rows.some(row=>!row||typeof row!=='object'||Array.isArray(row)))throw Error(errors.invalid_response);
+      list.innerHTML=rows.map(renderRow).join('');
+      status.dataset.state='ready';
+      status.textContent=rows.length?'共 '+rows.length+' 条'+label:'所选学期暂无'+label;
+    }catch(error){
+      if(pending!==request)return;
+      status.dataset.state='error';
+      status.textContent=error instanceof SyntaxError?errors.invalid_response:
+        error instanceof TypeError?'无法连接本地助手，请检查服务是否运行。':error.message;
+    }finally{
+      clearTimeout(slow);
+      if(pending===request){
+        pending=null;
+        status.textContent+=' · 总耗时 '+Math.round(performance.now()-started)+' ms'+
+          (serverMs==null?'':' · 服务端 '+(serverMs>0&&serverMs<1?'<1':Math.round(serverMs))+' ms');
+        button.disabled=false;
+        list.removeAttribute('aria-busy');
+      }
+    }
+  };
+}
+const loadExams=academicQuery('exams','ex','examList','考试安排',examCard);
+const loadScores=academicQuery('scores','sc','scoreList','成绩',scoreCard);
 
-function examStatus(time){if(!time)return {t:'',c:''};const m=String(time).match(/^\d{4}-\d{2}-\d{2}/);if(!m)return {t:'待考',c:'upcoming'};const d=new Date(m[0].replace(/-/g,'/'));const now=new Date();const h=86400000;if(isNaN(d))return {t:'待考',c:'upcoming'};if(d<now-h)return {t:'已结束',c:'past'};if(Math.abs(d-now)<h)return {t:'今日',c:'today'};return {t:'待考',c:'upcoming'}}
+function examVal(it,keys){
+  for(const key of keys){
+    const value=it[key];
+    if(typeof value==='number'||(typeof value==='string'&&value.trim()))return String(value).trim();
+  }
+  return '';
+}
 
-async function loadExams(){const c=document.getElementById('examList');c.innerHTML='<div class="exam-empty">⏳ 加载中...</div>';try{const r=await fetch('/api/exams',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({xnm:document.getElementById('exXn').value,xqm:document.querySelector('input[name="exXq"]:checked').value})});const d=await r.json();if(!d.ok){c.innerHTML='<div class="exam-empty">'+esc(d.error||'加载失败')+'</div>';return}const items=d.exams||[];if(!items.length){c.innerHTML='<div class="exam-empty">📌 当前学期暂无考试安排</div>';return}const colors=['#7c6cf0','#22b8cf','#f06595','#fab005','#51cf66','#ff922b'];c.innerHTML=items.map((it,idx)=>{const title=examVal(it,['kcmc','课程名称']);const sub=examVal(it,['ksmc','考试名称']);const date=examVal(it,['kssj','考试时间']);const loc=examVal(it,['cdmc','ksdd','考试地点','场地简称']);const campus=examVal(it,['cdxqmc','考试校区']);const method=examVal(it,['khfs','考核方式']);const room='';const college=examVal(it,['kkxy','jgmc','开课学院']);const seat=examVal(it,['zwh','考试座号']);const credit=examVal(it,['xf','学分']);const retake=examVal(it,['cxbj','重修标记']);const remark=examVal(it,['bz','备注']);const st=(/^\d{4}-\d{2}-\d{2}/.test(date||''))?examStatus(date):((sub&&sub.indexOf('期中')>-1)?{t:'已结束',c:'past'}:{t:'',c:''});let h='<div class="exam-card" style="--bar:'+colors[idx%colors.length]+'">';h+='<div class="exam-head"><div><div class="exam-title">'+esc(title||'未命名考试')+'</div>'+(sub?'<div class="exam-sub">'+esc(sub)+'</div>':'')+(date?'<div class="exam-date">🗓️ '+esc(date)+'</div>':'')+'</div>'+(st.t?'<span class="exam-status '+st.c+'">'+esc(st.t)+'</span>':'')+'</div>';const meta=[];if(loc)meta.push('<span>📍 '+esc(loc)+(campus?' · '+esc(campus):'')+'</span>');if(method)meta.push('<span>📝 '+esc(method)+'</span>');if(room)meta.push('<span>🏫 '+esc(room)+'</span>');if(college)meta.push('<span>🏛️ '+esc(college)+'</span>');if(seat)meta.push('<span>🪑 座号 '+esc(seat)+'</span>');if(credit)meta.push('<span>⭐ '+esc(credit)+'学分</span>');if(retake&&retake!=='否')meta.push('<span>🔁 重修</span>');if(remark)meta.push('<span>💬 '+esc(remark)+'</span>');if(meta.length)h+='<div class="exam-meta">'+meta.join('')+'</div>';h+='</div>';return h}).join('')}catch(e){c.innerHTML='<div class="exam-empty">'+esc(e.message||'网络错误')+'</div>'}}
+function examStatus(time){
+  const match=time.match(/^(\d{4})[-/](\d{1,2})[-/](\d{1,2})(?!\d)/);
+  if(!match)return null;
+  const [y,m,d]=match.slice(1).map(Number);
+  const date=new Date(y,m-1,d);
+  if(date.getFullYear()!==y||date.getMonth()!==m-1||date.getDate()!==d)return null;
+  const today=new Date();
+  today.setHours(0,0,0,0);
+  return date<today?{t:'已结束',c:'past'}:date>today?{t:'待考',c:'upcoming'}:{t:'今日',c:'today'};
+}
+
+function academicCard(title,sub,detail,badge,metadata,index){
+  const colors=['#7c6cf0','#22b8cf','#f06595','#fab005','#51cf66','#ff922b'];
+  const meta=metadata.filter(Boolean).map(value=>'<span>'+esc(value)+'</span>').join('');
+  return '<article class="exam-card" style="--bar:'+colors[index%colors.length]+'">'+
+    '<div class="exam-head"><div><div class="exam-title">'+esc(title)+'</div>'+
+    (sub?'<div class="exam-sub">'+esc(sub)+'</div>':'')+
+    (detail?'<div class="exam-date">'+esc(detail)+'</div>':'')+'</div>'+badge+'</div>'+
+    (meta?'<div class="exam-meta">'+meta+'</div>':'')+'</article>';
+}
+function examCard(row,index){
+  const get=(...keys)=>examVal(row,keys);
+  const day=get('ksrq'),time=get('kssj','考试时间');
+  const date=day&&!/^\d{4}[-/年]/.test(time)?[day,time].filter(Boolean).join(' '):time;
+  const state=examStatus(date);
+  const seat=get('zwh','考试座号'),credit=get('xf','学分');
+  return academicCard(get('kcmc','课程名称')||'未命名考试',get('ksmc','考试名称'),date||'考试时间待定',
+    state?'<span class="exam-status '+state.c+'">'+state.t+'</span>':'',[
+      [get('cdxqmc','考试校区'),get('cdmc','ksdd','考试地点','场地简称')].filter(Boolean).join(' · '),
+      seat&&'座号 '+seat,get('khfs','考核方式'),get('kkxy','jgmc','开课学院'),credit&&credit+' 学分',
+      ['是','1'].includes(get('cxbj','重修标记'))&&'重修',get('bz','备注')
+    ],index);
+}
+function scoreCard(row,index){
+  const get=(...keys)=>examVal(row,keys);
+  const score=get('cj','bfzcj','yscj','成绩');
+  const grade=scoreGrade(score);
+  const credit=get('xf','学分'),points=get('jd','绩点');
+  const sub=[get('kcxzmc','课程性质'),get('kclbmc','课程类别'),get('khfsmc','khfs','考核方式')].filter(Boolean).join(' · ');
+  const badge='<div><div class="score-num">'+esc(score||'—')+'</div>'+
+    (grade.t?'<span class="score-grade '+grade.g+'">'+grade.t+'</span>':'')+'</div>';
+  return academicCard(get('kcmc','课程名称')||'未命名课程',sub,'',badge,[
+    credit&&credit+' 学分',points&&'绩点 '+points,get('jsxm','任课教师'),get('jgmc','开课学院'),get('bz','成绩备注')
+  ],index);
+}
 
 (function(){const tabs=document.querySelectorAll('.topnav .tab');let dragSrc=null;function applyNavOrder(){try{const order=JSON.parse(localStorage.getItem('navOrder')||'[]');if(order.length){order.forEach(function(p){const el=document.querySelector('.topnav .tab[data-page="'+p+'"]');if(el)document.querySelector('.topnav .tabs').appendChild(el)})}}catch(e){}}tabs.forEach(function(t){t.addEventListener('dragstart',function(e){dragSrc=t;t.classList.add('dragging')});t.addEventListener('dragend',function(){t.classList.remove('dragging');if(dragSrc){const order=Array.from(document.querySelectorAll('.topnav .tab')).map(function(x){return x.dataset.page});localStorage.setItem('navOrder',JSON.stringify(order));dragSrc=null}});t.addEventListener('dragover',function(e){e.preventDefault()});t.addEventListener('drop',function(e){e.preventDefault();if(dragSrc&&dragSrc!==t){const box=document.querySelector('.topnav .tabs');const a=Array.from(box.children).indexOf(dragSrc),b=Array.from(box.children).indexOf(t);if(a<b)box.insertBefore(dragSrc,t.nextSibling);else box.insertBefore(dragSrc,t)}})});applyNavOrder()})();
 
-function scoreGrade(v){const n=parseFloat(v);if(isNaN(n))return {g:'',t:''};if(n>=90)return {g:'good',t:'优秀'};if(n>=80)return {g:'good',t:'良好'};if(n>=70)return {g:'mid',t:'中等'};if(n>=60)return {g:'pass',t:'及格'};return {g:'fail',t:'不及格'}}
+function scoreGrade(v){const n=Number(v);if(!v||!Number.isFinite(n)||n<0||n>100)return {g:'',t:''};if(n>=90)return {g:'good',t:'优秀'};if(n>=80)return {g:'good',t:'良好'};if(n>=70)return {g:'mid',t:'中等'};if(n>=60)return {g:'pass',t:'及格'};return {g:'fail',t:'不及格'}}
 
 let xkEvents=[];let xkLoaded=false;let xkCollapsed=false;let xkSel=null;
 /* 解析教务 sksj 串为 [{day,period_start,period_end,weeks_str}]。
@@ -1480,7 +1641,6 @@ function toggleXkPanel(){
   btn.setAttribute('aria-expanded',String(!xkCollapsed));
 }
 
-async function loadScores(){const c=document.getElementById('scoreList');c.innerHTML='<div class="exam-empty">⏳ 加载中...</div>';try{const r=await fetch('/api/scores',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({xnm:document.getElementById('scXn').value,xqm:document.querySelector('input[name="scXq"]:checked').value})});const d=await r.json();if(!d.ok){c.innerHTML='<div class="exam-empty">'+esc(d.error||'加载失败')+'</div>';return}const items=d.scores||[];if(!items.length){c.innerHTML='<div class="exam-empty">📊 当前学期暂无成绩</div>';return}const colors=['#7c6cf0','#22b8cf','#f06595','#fab005','#51cf66','#ff922b'];c.innerHTML=items.map((it,idx)=>{const name=examVal(it,['kcmc','课程名称']);const score=examVal(it,['bfzcj','cj','yscj','成绩']);const credit=examVal(it,['xf','学分']);const jd=examVal(it,['jd','绩点']);const nature=examVal(it,['kcxzmc','课程性质']);const cat=examVal(it,['kclbmc','课程类别']);const teacher=examVal(it,['jsxm','任课教师']);const college=examVal(it,['jgmc','开课学院']);const method=examVal(it,['khfsmc','khfs','考核方式']);const remark=examVal(it,['bz','成绩备注']);const sg=scoreGrade(score);let h='<div class="exam-card" style="--bar:'+colors[idx%colors.length]+'">';h+='<div class="exam-head"><div><div class="exam-title">'+esc(name||'未命名课程')+'</div>'+(nature||cat?'<div class="exam-sub">'+esc(nature||cat)+(method?' · '+esc(method):'')+'</div>':'')+'</div><div>'+(score?'<div class="score-num">'+esc(score)+'</div>':'')+(sg.t?'<span class="score-grade '+sg.g+'">'+esc(sg.t)+'</span>':'')+'</div></div>';const meta=[];if(credit)meta.push('<span>⭐ '+esc(credit)+'学分</span>');if(jd)meta.push('<span>📈 绩点 '+esc(jd)+'</span>');if(teacher)meta.push('<span>👨‍🏫 '+esc(teacher)+'</span>');if(college)meta.push('<span>🏛️ '+esc(college)+'</span>');if(remark)meta.push('<span>💬 '+esc(remark)+'</span>');if(meta.length)h+='<div class="exam-meta">'+meta.join('')+'</div>';h+='</div>';return h}).join('')}catch(e){c.innerHTML='<div class="exam-empty">'+esc(e.message||'网络错误')+'</div>'}}
 
 async function boot(){
   try{
