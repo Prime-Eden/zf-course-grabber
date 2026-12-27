@@ -594,7 +594,8 @@ class CourseManager:
         fields.update(index)
         entry_fields = fields.copy()
         fields.update(head)
-        entry_available = index.get('iskxk') == '1' and NODATA_MESSAGE not in response
+        closed = NODATA_MESSAGE in response or index.get('iskxk') == '0'
+        entry_available = index.get('iskxk') == '1' and not closed
         opened = entry_available and head.get('isinxksj') == '1'
         # 只认明确阶段，不用轮次序号推测。相互矛盾的入口禁止授权。
         phases = set()
@@ -607,7 +608,7 @@ class CourseManager:
         context = {'generation': generation, 'term': term, 'fields': fields, 'categories': categories,
                    'entry_fields': entry_fields, 'block_fields': {},
                    'phase': next(iter(phases), None), 'phase_error': conflict or not head_ok,
-                   'browse_only': entry_available and head.get('isinxksj') == '0',
+                   'closed': closed, 'browse_only': entry_available and head.get('isinxksj') == '0',
                    'started': started,
                    'open': opened, 'ready': bool(head_ok and fields.get('rwlx') and fields.get('xklc') and opened),
                    'source': 'entry' if term else 'confirmation_required'}
@@ -650,10 +651,15 @@ class CourseManager:
         self._categories = context['categories']
         self._initialized = True
         self.selection_open = bool(term and context['open'])
-        if term and context['browse_only']:
+        if context['closed'] or context['browse_only']:
             self.selection_state = 'not_open'
-            self.selection_message = ('课程列表可浏览，选课未开放，禁止提交'
-                                      + self._round_description(context['fields']))
+            self.selection_message = ('课程列表可浏览，选课未开放，禁止提交' if context['browse_only'] and term
+                                      else '当前不在选课时段，选课未开放')
+            self.selection_message += self._round_description(context['fields'])
+            return
+        if not term and context['entry_fields'].get('iskxk') != '1' and not context['categories']:
+            self.selection_state = 'not_ready'
+            self.selection_message = '教务未返回可识别的选课信息，请到官网核对开放时间'
             return
         self.selection_state = ('confirmation_required' if not term else
                                 'open' if context['ready'] else 'not_ready')
@@ -698,7 +704,7 @@ class CourseManager:
             self._init_selection()
         context = self._selection_context
         if context is None or context['term'] is None:
-            raise ValueError('请先刷新并确认选课目标学期')
+            raise ValueError(self.selection_message or '请先刷新并确认选课目标学期')
         return context
 
     def _term_info(self):
@@ -964,14 +970,19 @@ class CourseManager:
                 return disk_rows, error
             return rows, error
 
+    def _catalog_context(self, refresh):
+        # 刷新列表时保留本次入口的人工学期确认。刷新入口仍会使旧确认失效。
+        context = self._selection_context
+        if not (self._context_current(context) and context['source'] == 'manual'):
+            self._init_selection(force=refresh)
+        return self._read_context()
+
     def snapshot_catalog(self):
         """只从本次完整的全板块查询生成离线目录。空板块允许，失败回落的旧行不混入。"""
         if self.status == 'running':
             raise ValueError('请先停止监控，再同步完整目录')
-        if not self._selection_context or self._selection_context['source'] != 'manual':
-            self._init_selection(force=True)
-        context = self._read_context()
-        if not self._context_current(context) or not context['categories']:
+        context = self._catalog_context(refresh=True)
+        if not self._context_current(context) or context['closed'] or not context['categories']:
             raise ValueError('当前没有可同步的课程板块，已有本地目录仍可使用')
         rows, error = self._get_block_rows('', force=True, context=context)
         if error or not rows or not self._context_current(context):
@@ -1030,8 +1041,7 @@ class CourseManager:
              升级后 kcm 不再发给教务：块缓存必须与关键词无关（规范请求），
              否则同一份缓存会绑死首次查询的关键词。
         """
-        self._init_selection(force=refresh)
-        context = self._read_context()
+        context = self._catalog_context(refresh)
         page = max(1, int(page or 1))
         # page_size<=0 => **不分页**（返回全部课程，由前端本地切页 → 翻页零请求）。
         # ⚠️ 不能用 `page_size or SEARCH_PAGE_SIZE`：0 会被 `or` 吞成默认值。
@@ -2056,9 +2066,9 @@ class CourseManager:
         }
         try:
             ok, cats = self._init_selection(force=force)
-        except Exception as e:
-            out["error_kind"] = "network"
-            out["message"] = f"无法连接教务系统：{e}"
+        except Exception:
+            out["error_kind"] = "invalid_response"
+            out["message"] = "未能读取选课入口信息，请刷新状态或到官网核对"
             return out
 
         info = (self._selection_context or {}).get('fields', {})
@@ -2081,7 +2091,7 @@ class CourseManager:
         }
 
         if not ok:
-            kind = self.selection_state or "network"
+            kind = self.selection_state or "not_ready"
             out["error_kind"] = kind
             if kind == "session":
                 out["message"] = "登录状态已失效，请重新登录"
@@ -2091,8 +2101,12 @@ class CourseManager:
                 out["message"] = self.selection_message
             elif kind == "not_open":
                 out["message"] = self.selection_message or NODATA_MESSAGE
+            elif kind == "network":
+                out["message"] = "未能连接教务系统，请稍后刷新状态"
+            elif kind == "confirmation_required":
+                out["message"] = "教务未能确定目标学期，请按学校选课通知选择"
             else:
-                out["message"] = "无法进入选课页，请检查网络或重新登录"
+                out["message"] = self.selection_message or "暂时无法确认选课状态，请稍后刷新"
             return out
 
         out["ok"] = True

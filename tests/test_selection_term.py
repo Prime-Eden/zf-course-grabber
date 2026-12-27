@@ -66,6 +66,22 @@ class SelectionTermTests(unittest.TestCase):
             return json.dumps([])
         return {'tmpList': []} if expect_json else '{"flag":"1"}'
 
+    def test_entry_without_term_reports_the_actual_reason(self):
+        for page, kind in [(courses.NODATA_MESSAGE, 'not_open'),
+                           (inputs(iskxk='0'), 'not_open'),
+                           ('<html></html>', 'not_ready'),
+                           (inputs(iskxk='1'), 'confirmation_required')]:
+            with self.subTest(kind=kind):
+                self.index = page
+                health = self.manager.health(force=True)
+                self.assertFalse(health['ok'])
+                self.assertEqual(health['error_kind'], kind)
+                self.assertNotIn('网络', health['message'])
+                self.assertNotIn('重新登录', health['message'])
+                if kind == 'not_open':
+                    with self.assertRaisesRegex(ValueError, '未开放'):
+                        self.manager.get_selected_courses()
+
     def test_browsable_round_outside_selection_window(self):
         self.head = inputs(rwlx='1', xklc='2', xklcmc='第2轮', isinxksj='0',
                            xkkssj='2030-03-01 09:00:00', xkjssj='2030-03-02 17:00:00')
@@ -101,6 +117,19 @@ class SelectionTermTests(unittest.TestCase):
         self.assertTrue(self.manager.confirm_term('2030', '1', self.manager._selection_generation)[0])
         self.assertEqual((self.manager.xnm, self.manager.xqm), ('2030', '3'))
         self.assertEqual(self.manager.get_status()['term']['source'], 'manual')
+        self.assertEqual(self.manager.health(force=False)['term']['source'], 'manual')
+        generation = self.manager._selection_generation
+        with patch.object(self.manager, '_get_block_rows', return_value=([], '')) as fetch:
+            self.manager.search_courses(refresh=True)
+        self.assertTrue(fetch.call_args.kwargs['force'])
+        self.assertEqual(self.manager._selection_generation, generation)
+
+    def test_closed_catalog_does_not_fetch_old_tabs(self):
+        self.index = inputs(iskxk='0') + self.index[self.index.index('<a '):]
+        with patch.object(self.manager, '_get_block_rows') as fetch:
+            with self.assertRaisesRegex(ValueError, '已有本地目录'):
+                self.manager.snapshot_catalog()
+        fetch.assert_not_called()
 
     def test_failed_refresh_cannot_use_old_rounds_for_write(self):
         self.manager._init_selection(force=True)

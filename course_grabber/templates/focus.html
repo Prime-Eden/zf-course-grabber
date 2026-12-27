@@ -1,97 +1,188 @@
 <style>
-#focusDialog{box-sizing:border-box;position:fixed;inset:0;width:100%;max-width:none;height:100dvh;max-height:none;margin:0;padding:0;border:0;background:var(--bg);color:var(--text);font:14px/1.5 system-ui,sans-serif;overflow:auto;color-scheme:light}
-html[data-theme=dark] #focusDialog{color-scheme:dark}
-#focusDialog::backdrop{background:var(--bg)}
-#focusDialog *{box-sizing:border-box}
-#focusDialog .fc-shell{min-height:100%;max-width:1440px;margin:auto;padding:28px clamp(18px,4vw,64px);display:flex;flex-direction:column;gap:28px}
-#focusDialog .fc-header,#focusDialog .fc-row{display:flex;align-items:center;justify-content:space-between;gap:16px}
-#focusDialog .fc-eyebrow{font-size:11px;letter-spacing:.15em;color:var(--text-2)}
-#focusDialog h2{font-size:20px;font-weight:600;margin:4px 0 0;letter-spacing:.03em}
-#focusDialog button{font:inherit;color:var(--text);background:var(--surface);border:1px solid var(--border);border-radius:8px;min-height:44px;padding:9px 16px;cursor:pointer}
-#focusDialog button:focus-visible{outline:2px solid var(--brand);outline-offset:4px}
-#focusDialog button:disabled{opacity:.45;cursor:default}
-#focusDialog .fc-main{display:grid;grid-template-columns:minmax(280px,1fr) minmax(320px,1fr);gap:clamp(24px,5vw,80px);flex:1;align-items:center}
-#focusDialog .fc-instrument{text-align:center;padding:20px 0}
-#focusDialog .fc-radar{width:min(100%,410px);aspect-ratio:1;margin:0 auto 24px;position:relative;border:1px solid var(--border);border-radius:50%;display:grid;place-items:center;isolation:isolate;background:repeating-conic-gradient(from -.3deg,var(--border) 0deg .6deg,transparent .6deg 6deg)}
-#focusDialog .fc-face{position:absolute;inset:12px;border-radius:50%;background:var(--bg);z-index:-1;overflow:hidden}
-#focusDialog .fc-face::before{content:"";position:absolute;inset:0;border-radius:50%;background:repeating-radial-gradient(circle at center,transparent 0 22%,var(--border) 22.2% 22.5%,transparent 22.8% 33%);opacity:.6}
-#focusDialog .fc-face::after{content:"";position:absolute;inset:0;background:linear-gradient(transparent calc(50% - .5px),var(--border) 50%,transparent calc(50% + .5px)),linear-gradient(90deg,transparent calc(50% - .5px),var(--border) 50%,transparent calc(50% + .5px));opacity:.45}
-#focusDialog .fc-sweep{position:absolute;inset:0;border-radius:50%;background:conic-gradient(transparent 280deg,color-mix(in srgb,var(--brand) 26%,transparent) 359deg,var(--brand) 359.5deg);display:none}
-#focusDialog[data-running=true] .fc-radar{border-color:var(--brand);box-shadow:0 0 80px var(--brand-soft);background:repeating-conic-gradient(var(--brand) 0deg .5deg,transparent .5deg 6deg)}
-#focusDialog[open][data-running=true] .fc-sweep{display:block;animation:focusSweep 12s linear infinite}
-#focusDialog .fc-clock{background:var(--bg);border-radius:50%;width:68%;aspect-ratio:1;display:flex;align-items:center;justify-content:center;flex-direction:column;box-shadow:0 0 0 1px var(--border)}
-#focusDialog .fc-time{display:block;font:600 clamp(28px,3vw,46px)/1.4 var(--mono);letter-spacing:-.05em;font-variant-numeric:tabular-nums}
-#focusDialog .fc-date{display:block;color:var(--text-2);font-size:11px;margin-top:8px}
-#focusDialog .fc-mode{font-size:15px;color:var(--brand);margin:0 0 6px}
-#focusDialog .fc-note{font-size:12px;color:var(--text-2);margin:0}
-#focusDialog .fc-board{align-self:stretch;display:flex;flex-direction:column;justify-content:center;min-width:0}
-#focusDialog .fc-summary{padding:20px 0;border-top:1px solid var(--border);border-bottom:1px solid var(--border);margin-bottom:24px}
-#focusDialog .fc-summary strong{font:600 28px/1.3 var(--mono);font-variant-numeric:tabular-nums}
-#focusDialog .fc-summary span{display:block;font-size:11px;color:var(--text-2);margin-top:4px}
-#focusDialog h3{font-size:13px;font-weight:500;margin:0}
-#focusDialog .fc-list{list-style:none;margin:12px 0 24px;padding:0;max-height:48dvh;overflow:auto;scrollbar-gutter:stable}
-#focusDialog .fc-task{padding:16px 0;border-bottom:1px solid var(--border)}
-#focusDialog .fc-name{font-weight:500;overflow-wrap:anywhere;margin:0;min-width:0}
-#focusDialog .fc-tag{font-size:11px;flex-shrink:0;color:var(--text-2);border:1px solid var(--border);border-radius:4px;padding:2px 7px}
-#focusDialog .fc-tag[data-status=running]{color:var(--brand)}
-#focusDialog .fc-tag[data-status=success]{color:var(--ok)}
-#focusDialog .fc-tag[data-status=failed]{color:var(--err)}
-#focusDialog .fc-meta,#focusDialog .fc-message{font-size:12px;color:var(--text-2);margin:7px 0 0;overflow-wrap:anywhere}
-#focusDialog .fc-message{color:var(--text)}
-#focusDialog .fc-empty{padding:32px 0;color:var(--text-2)}
-#focusDialog .fc-stop{color:var(--err);border-color:var(--err)}
-#focusDialog .fc-footer{padding-top:16px;border-top:1px solid var(--border);font-size:11px;color:var(--text-2)}
-@keyframes focusSweep{to{transform:rotate(360deg)}}
-@media(prefers-reduced-motion:reduce){ #focusDialog[open][data-running=true] .fc-sweep{display:none;animation:none}}
-@media(max-width:760px){
-  #focusDialog .fc-shell{gap:16px;padding:16px}
-  #focusDialog .fc-main{grid-template-columns:minmax(0,1fr);gap:16px;align-items:start}
-  #focusDialog .fc-radar{width:min(230px,60vw);margin-bottom:12px}
-  #focusDialog .fc-instrument{padding:0}
-  #focusDialog .fc-time{font-size:clamp(22px,6vw,28px)}
-  #focusDialog .fc-summary{padding:10px 0;margin-bottom:12px}
-  #focusDialog .fc-task{padding:12px 0}
-  #focusDialog .fc-list{max-height:none}
-  #focusDialog .fc-controls{position:sticky;bottom:0;background:var(--bg);padding:8px 0}
-  #focusDialog h2{font-size:18px}
+body:has(#focusDialog[open]){overflow:hidden}
+#focusDialog{width:100%;height:100dvh;max-width:none;max-height:none;border:none;border-radius:0;background:var(--bg);font-family:var(--font);opacity:0;transform:translateY(6px);transition:opacity .16s ease-out,transform .16s ease-out,display .16s allow-discrete,overlay .16s allow-discrete}
+#focusDialog[open]{opacity:1;transform:none}
+@starting-style{ #focusDialog[open]{opacity:0;transform:translateY(6px)}}
+.fc-shell{width:min(1440px,100%);margin:auto;padding:0 clamp(16px,4vw,64px) 32px}
+.fc-header,.fc-row,.fc-actions,.fc-heading{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+.fc-header{position:sticky;top:0;z-index:3;background:var(--bg);padding:16px 0;box-shadow:0 0 0 100vmax var(--bg);clip-path:inset(0 -100vmax);border-bottom:1px solid var(--border)}
+.fc-header h2{font-size:16px;font-weight:600;letter-spacing:-.02em;display:flex;align-items:center}
+.fc-header h2 span{color:var(--brand);margin-right:8px}
+.fc-actions{margin-left:auto}
+.fc-actions button{min-height:36px;padding-inline:16px;font-size:14px}
+.fc-actions button:focus-visible{outline:2px solid var(--brand);outline-offset:3px}
+.fc-actions button:active:not(:disabled){transform:translateY(1px)}
+.fc-heading{justify-content:space-between;margin:32px 0}
+#focusMode{font-size:clamp(24px,2.5vw,36px);font-weight:600;line-height:1.3}
+.fc-stamp,.fc-meta,.fc-note{color:var(--text-2);font-size:13px;line-height:1.6}
+.fc-stamp{text-align:right}
+#focusTime{display:block;color:var(--text);font:600 24px var(--mono)}
+.fc-main{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.35fr);gap:clamp(20px,3vw,48px);align-items:start}
+.fc-main>*{min-width:0}
+.fc-summary{display:flex;gap:24px;margin-bottom:16px}
+.fc-summary strong{display:block;font:500 28px/1.4 var(--mono);font-variant-numeric:tabular-nums;color:var(--text)}
+.fc-summary div:nth-child(2) strong{color:var(--brand)}
+.fc-summary div:last-child strong{color:var(--ok)}
+.fc-strip{display:flex;gap:4px;margin-bottom:28px}
+.fc-strip i{height:4px;border-radius:2px;flex:1;background:var(--border-strong);transition:background-color .16s ease-out}
+.fc-strip [data-status=running]{background:var(--brand)}
+.fc-strip [data-status=success]{background:var(--ok)}
+.fc-strip [data-status=failed]{background:var(--err)}
+.fc-row{justify-content:space-between;flex-wrap:nowrap}
+.fc-row h3{font-size:15px}
+.fc-row button{display:none}
+.fc-list{list-style:none;margin:8px 0 0;padding:0}
+.fc-task,.fc-empty{padding:16px 0;border-top:1px solid var(--border);overflow-wrap:anywhere}
+.fc-task{position:relative;padding-left:14px}
+.fc-task::before{content:"";position:absolute;left:0;top:23px;width:4px;height:12px;border-radius:2px;background:var(--border-strong);transition:background-color .16s ease-out}
+.fc-task[data-status=running]::before{background:var(--brand)}
+.fc-task[data-status=success]::before{background:var(--ok)}
+.fc-task[data-status=failed]::before,.fc-task[data-status=unknown]::before,.fc-task[data-status=verification]::before{background:var(--err)}
+.fc-name{font-size:15px;font-weight:600;line-height:1.5;min-width:0;margin:0}
+.fc-tag{font-size:12px;line-height:1.5;color:var(--text-2);white-space:nowrap;flex-shrink:0}
+.fc-tag[data-status=running]{color:var(--brand)}
+.fc-tag[data-status=success]{color:var(--ok)}
+.fc-tag[data-status=failed],#focusStopMessage{color:var(--err)}
+.fc-tag[data-status=unknown],.fc-tag[data-status=verification]{color:var(--err)}
+.fc-tag[data-status=cooldown]{color:var(--brand)}
+.fc-strip [data-status=unknown],.fc-strip [data-status=verification]{background:var(--err)}
+.fc-strip [data-status=cooldown],.fc-task[data-status=cooldown]::before{background:var(--brand)}
+.fc-meta,.fc-message{margin-top:6px}
+.fc-meta{font-size:12px;font-variant-numeric:tabular-nums}
+.fc-message{font-size:13px;line-height:1.6}
+#focusStopMessage{margin:0;font-size:13px;line-height:1.6}
+#focusStopMessage:not(:empty){padding-top:12px}
+#focusDialog[data-stopping=true] #focusStop{cursor:wait}
+@media(hover:hover) and (pointer:fine){ #focusDialog .fc-actions button:not(:disabled):hover{background:var(--brand-soft)}}
+@media(prefers-reduced-motion:reduce){ #focusDialog{transition:none;transform:none}#focusDialog .fc-strip i,#focusDialog .fc-task::before{transition:none}#focusDialog .fc-actions button:active{transform:none}}
+#focusWeek .panel{box-shadow:var(--shadow-hover)}
+#focusWeek #xkPanelToggle{display:none}
+#focusWeek .week-grid{grid-auto-rows:minmax(36px,auto)}
+.fc-footer{padding:16px 0;border-top:1px solid var(--border);margin-top:24px}
+@media(max-width:920px){
+  .fc-main{grid-template-columns:minmax(0,1fr)}
+  .fc-heading{margin:20px 0}
+  .fc-stamp{text-align:left}
+  .fc-header{padding:12px 0;gap:8px}
+  .fc-actions{gap:8px}
+  .fc-actions button{min-height:40px;padding-inline:10px;font-size:13px}
+  .fc-summary{justify-content:space-between}
+  .fc-header h2 span{display:none}
+  .fc-task{padding:12px 0}
+  .fc-task{padding-left:14px}
+  .fc-task::before{top:18px}
+  .fc-row button{display:block;min-height:40px}
+  .fc-strip{margin-bottom:20px}
+  #focusWeek{scroll-margin-top:100px}
+}
+/* 光影层不接收交互，任务和课表始终位于其上方。 */
+#focusDialog{--fc-blue:#528bff;--fc-violet:#9868ed;--fc-cyan:#25b8d0;background:radial-gradient(ellipse at 0% 0%,color-mix(in srgb,var(--fc-blue) 12%,transparent),transparent 55%),radial-gradient(ellipse at 100% 55%,color-mix(in srgb,var(--fc-violet) 9%,transparent),transparent 60%),var(--bg);isolation:isolate}
+#focusDialog .fc-flow{position:fixed;inset:0;z-index:-1;pointer-events:none;overflow:hidden;contain:strict}
+#focusDialog .fc-flow svg{position:absolute;inset:0;width:100%;height:100%;opacity:.55}
+#focusDialog .fc-flow path{fill:none;stroke:url(#focusFlowColor);stroke-width:1;vector-effect:non-scaling-stroke}
+#focusDialog .fc-flow .fc-stream{stroke-width:2;stroke-dasharray:100 1300;stroke-linecap:round;opacity:0}
+#focusDialog[open] .fc-flow .fc-stream{opacity:.8;animation:focusFlowTravel 14s linear infinite}
+#focusDialog[open] .fc-flow .fc-stream:nth-last-child(2){animation-delay:-5s}
+#focusDialog .fc-flow::before,#focusDialog .fc-flow::after{content:"";position:absolute;width:min(65vw,760px);aspect-ratio:1;border-radius:50%;filter:blur(70px);opacity:.12;background:radial-gradient(circle,var(--fc-blue),transparent 65%);top:-35%;right:-12%}
+#focusDialog .fc-flow::after{top:35%;right:40%;background:radial-gradient(circle,var(--fc-violet),transparent 65%);opacity:.08}
+#focusDialog[open] .fc-flow::before{animation:focusLightDrift 18s ease-in-out infinite alternate}
+#focusDialog .fc-header{background:color-mix(in srgb,var(--bg) 82%,transparent);backdrop-filter:blur(24px) saturate(140%);box-shadow:none;clip-path:none}
+#focusDialog .fc-header::after{content:"";position:absolute;left:0;right:0;bottom:-1px;height:1px;background:linear-gradient(90deg,var(--fc-blue),var(--fc-violet) 45%,var(--fc-cyan));opacity:.65}
+#focusDialog .fc-header h2 span{background:linear-gradient(120deg,var(--brand),var(--fc-violet));background-clip:text;color:transparent}
+#focusDialog .fc-heading{padding:20px 0 24px;border-bottom:1px solid color-mix(in srgb,var(--fc-blue) 22%,var(--border));margin-bottom:28px}
+#focusDialog #focusMode{letter-spacing:-.035em;text-wrap:balance}
+#focusDialog .fc-stamp{padding:10px 16px;border-left:2px solid color-mix(in srgb,var(--fc-cyan) 60%,var(--border));background:linear-gradient(90deg,color-mix(in srgb,var(--fc-cyan) 7%,transparent),transparent);border-radius:0 10px 10px 0}
+#focusDialog .fc-summary{padding:16px 0 20px;gap:28px}
+#focusDialog .fc-summary div{flex:1}
+#focusDialog .fc-summary strong{font-size:32px;letter-spacing:-.05em}
+#focusDialog .fc-strip{gap:5px}
+#focusDialog .fc-strip i{height:6px}
+#focusDialog .fc-strip [data-status=running]{background:linear-gradient(90deg,var(--fc-blue),var(--fc-cyan));box-shadow:0 2px 12px color-mix(in srgb,var(--fc-blue) 25%,transparent)}
+#focusDialog .fc-task{padding:18px 12px 18px 18px;background:linear-gradient(100deg,color-mix(in srgb,var(--surface) 70%,transparent),transparent);border-top-color:color-mix(in srgb,var(--fc-blue) 12%,var(--border));transition:background-color .18s ease,box-shadow .18s ease}
+#focusDialog .fc-task::before{top:23px;height:14px}
+#focusDialog .fc-task[data-status=running]::before{background:linear-gradient(var(--fc-blue),var(--fc-cyan));box-shadow:0 0 10px color-mix(in srgb,var(--fc-blue) 35%,transparent)}
+#focusDialog .fc-tag{padding:3px 8px;border-radius:6px;background:color-mix(in srgb,var(--text-2) 8%,transparent)}
+#focusDialog .fc-tag[data-status=running]{background:color-mix(in srgb,var(--brand) 12%,transparent)}
+#focusDialog .fc-tag[data-status=success]{background:color-mix(in srgb,var(--ok) 10%,transparent)}
+#focusDialog .fc-tag[data-status=failed],#focusDialog .fc-tag[data-status=unknown],#focusDialog .fc-tag[data-status=verification]{background:color-mix(in srgb,var(--err) 10%,transparent)}
+#focusDialog .fc-actions button{box-shadow:0 2px 8px color-mix(in srgb,var(--text) 5%,transparent);transition:background-color .18s ease,box-shadow .18s ease,transform .18s ease}
+#focusDialog #focusClose{border-color:color-mix(in srgb,var(--brand) 35%,var(--border));background:linear-gradient(135deg,color-mix(in srgb,var(--brand) 12%,var(--surface)),var(--surface))}
+#focusDialog #focusStopMessage:not(:empty){padding:10px 12px;margin-top:12px;border-left:2px solid var(--err);background:color-mix(in srgb,var(--err) 6%,transparent)}
+#focusDialog[open] .fc-heading{animation:focusContentEnter .4s ease-out both}
+#focusDialog[open] .fc-summary{animation:focusContentEnter .45s .04s ease-out both}
+@keyframes focusFlowTravel{from{stroke-dashoffset:1400}to{stroke-dashoffset:0}}
+@keyframes focusLightDrift{to{transform:translate(-12%,18%) scale(1.08)}}
+@keyframes focusContentEnter{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:none}}
+@media(hover:hover) and (pointer:fine){
+  #focusDialog .fc-task:hover{background-color:color-mix(in srgb,var(--fc-blue) 5%,transparent);box-shadow:inset 2px 0 color-mix(in srgb,var(--fc-blue) 45%,transparent)}
+  #focusDialog .fc-actions button:not(:disabled):hover{transform:translateY(-1px);box-shadow:0 4px 16px color-mix(in srgb,var(--fc-blue) 14%,transparent)}
+}
+@media(max-width:920px){
+  #focusDialog .fc-heading{padding:12px 0 18px;gap:18px}
+  #focusDialog .fc-stamp{padding:4px 12px}
+  #focusDialog .fc-summary{gap:12px;padding:8px 0 16px}
+  #focusDialog .fc-summary strong{font-size:28px}
+  #focusDialog .fc-flow svg{width:180%;left:-40%;opacity:.3}
+  #focusDialog .fc-flow::before,#focusDialog .fc-flow::after{filter:blur(40px)}
+}
+#focusDialog:not([open]) *,#focusDialog:not([open]) *::before,#focusDialog:not([open]) *::after{animation:none!important}
+@media(prefers-reduced-motion:reduce){
+  #focusDialog *,#focusDialog *::before,#focusDialog *::after{animation:none!important;transition:none!important}
+  #focusDialog .fc-flow .fc-stream{opacity:0}
+  #focusDialog .fc-actions button:not(:disabled):hover{transform:none}
 }
 </style>
-
 <dialog id="focusDialog" aria-labelledby="focusTitle">
+  <div class="fc-flow" aria-hidden="true">
+    <svg viewBox="0 0 1440 1000" preserveAspectRatio="xMidYMid slice" focusable="false">
+      <defs><linearGradient id="focusFlowColor" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#528bff"/><stop offset=".5" stop-color="#9868ed"/><stop offset="1" stop-color="#25b8d0"/></linearGradient></defs>
+      <path d="M-100 40 C460 20 280 420 880 240 S1360 350 1540 180"/>
+      <path d="M-100 58 C460 38 300 450 900 266 S1360 380 1540 206" opacity=".45"/>
+      <path d="M-100 760 C380 920 620 480 1050 640 S1360 820 1540 600" opacity=".5"/>
+      <path class="fc-stream" d="M-100 40 C460 20 280 420 880 240 S1360 350 1540 180"/>
+      <path class="fc-stream" d="M-100 760 C380 920 620 480 1050 640 S1360 820 1540 600"/>
+    </svg>
+  </div>
   <div class="fc-shell">
     <header class="fc-header">
-      <div><div class="fc-eyebrow">运行观测</div><h2 id="focusTitle">专注工作台</h2></div>
-      <button type="button" id="focusClose" autofocus>回到工作台 <span aria-hidden="true">↗</span></button>
+      <h2 id="focusTitle"><span>课序</span>Focus</h2>
+      <div class="fc-actions">
+        <button class="danger" id="focusStop">停止全部</button>
+        <button id="focusClose" autofocus>返回工作台</button>
+      </div>
     </header>
-    <div class="fc-main">
-      <section class="fc-instrument" aria-label="运行状态与本地时间">
-        <div class="fc-radar">
-          <div class="fc-face" aria-hidden="true"><div class="fc-sweep"></div></div>
-          <div class="fc-clock"><span class="fc-eyebrow">本地时间 · 随状态更新</span><time class="fc-time" id="focusTime"></time><span class="fc-date" id="focusDate"></span></div>
-        </div>
-        <p class="fc-mode" id="focusMode" role="status"></p>
-        <p class="fc-note">关闭此视图不会停止任务</p>
-      </section>
-      <section class="fc-board" aria-label="当前任务">
-        <div class="fc-row fc-summary">
-          <div><strong id="focusTotal">0</strong><span>计划任务</span></div>
-          <div><strong id="focusRunning">0</strong><span>运行中</span></div>
-          <div><strong id="focusSuccess">0</strong><span>已成功</span></div>
-        </div>
-        <h3>任务清单</h3>
-        <ul class="fc-list" id="focusTasks"></ul>
-        <div class="fc-row fc-controls"><p class="fc-note" id="focusStopMessage" role="status"></p><button type="button" class="fc-stop" id="focusStop">停止全部</button></div>
-      </section>
+    <p id="focusStopMessage" role="status"></p>
+    <div class="fc-heading">
+      <div><h3 id="focusMode" role="status"></h3><p class="fc-note" id="focusTerm"></p></div>
+      <div class="fc-stamp"><span id="focusDate"></span><time id="focusTime"></time>状态更新时间</div>
     </div>
-    <footer class="fc-footer">任务状态与工作台同步 · 结果以教务系统为准</footer>
+    <div class="fc-main">
+      <section aria-label="监控概览">
+        <div class="fc-summary fc-note">
+          <div><strong id="focusTotal">0</strong>计划课程</div>
+          <div><strong id="focusRunning">0</strong>监控中</div>
+          <div><strong id="focusSuccess">0</strong>已选上</div>
+        </div>
+        <div id="focusStrip" class="fc-strip" aria-hidden="true"></div>
+        <div class="fc-row"><h3>任务明细</h3><button onclick="document.getElementById('focusWeek').scrollIntoView()">查看周课表 ↓</button></div>
+        <ul class="fc-list" id="focusTasks"></ul>
+      </section>
+      <div id="focusWeek"></div>
+    </div>
+    <footer class="fc-footer fc-note">返回工作台不会停止监控。选课结果以教务系统为准。</footer>
   </div>
 </dialog>
-
 <script>
 (() => {
   const dialog = document.getElementById('focusDialog');
   const find = id => dialog.querySelector('#' + id);
   let stopping = false;
+  const taskNodes = new Map();
+  const empty = element('li', 'fc-empty', '暂无计划任务，请回工作台添加。');
+  function updateText(node, value) {
+    const text = String(value);
+    if (node.textContent !== text) node.textContent = text;
+  }
   const labels = {idle:'待启动', running:'运行中', success:'已成功', failed:'失败', stopped:'已停止', cooldown:'冷却中', verification:'需验证', unknown:'结果未知'};
   function element(tag, className, text) {
     const node = document.createElement(tag);
@@ -101,46 +192,84 @@ html[data-theme=dark] #focusDialog{color-scheme:dark}
   }
   window.renderFocus = function () {
     if (!dialog.open) return;
-    const items = typeof tasks !== 'undefined' && Array.isArray(tasks) ? tasks : [];
-    const active = typeof monitoring !== 'undefined' && monitoring === true;
+    const items = tasks;
+    const active = monitoring;
     const running = items.filter(task => task.status === 'running').length;
-    dialog.dataset.running = String(active && running > 0 && !stopping && !syncFailed);
-    find('focusMode').textContent = stopping ? '正在请求停止' : syncFailed ? '同步失败 · 显示上次状态' : active ? (running ? '任务运行中' : '监控已开启 · 暂无运行任务') : '监控未运行';
-    find('focusTotal').textContent = items.length;
-    find('focusRunning').textContent = running;
-    find('focusSuccess').textContent = items.filter(task => task.status === 'success').length;
-    const now = new Date();
-    find('focusTime').textContent = now.toLocaleTimeString('zh-CN', {hour12:false});
-    find('focusTime').dateTime = now.toISOString();
-    find('focusDate').textContent = now.toLocaleDateString('zh-CN', {year:'numeric', month:'long', day:'numeric', weekday:'short'});
+    dialog.dataset.stopping = String(stopping);
+    updateText(find('focusTerm'), displayedPlan ? termLabel(displayedPlan) : '');
+    updateText(find('focusMode'), stopping ? '正在请求停止' : syncFailed ? '同步失败 · 显示上次状态' : active ? (running ? '任务运行中' : '监控已开启 · 暂无运行任务') : '监控未运行');
+    updateText(find('focusTotal'), items.length);
+    updateText(find('focusRunning'), running);
+    updateText(find('focusSuccess'), items.filter(task => task.status === 'success').length);
+    find('focusTime').textContent = lastSync ? lastSync.toLocaleTimeString('zh-CN', {hour12:false}) : '尚未同步';
+    find('focusDate').textContent = lastSync ? lastSync.toLocaleDateString('zh-CN', {year:'numeric', month:'long', day:'numeric', weekday:'short'}) : '';
     find('focusStop').disabled = stopping || !active;
+    updateText(find('focusStop'), stopping ? '正在停止…' : '停止全部');
     const list = find('focusTasks');
-    const fragment = document.createDocumentFragment();
+    const strip = find('focusStrip');
+    const present = new Set();
+    let previousItem = null;
+    let previousSegment = null;
     items.forEach(task => {
-      const item = element('li', 'fc-task', '');
-      const row = element('div', 'fc-row', '');
-      const badge = element('span', 'fc-tag', labels[task.status] || '状态未识别');
-      badge.dataset.status = task.status;
-      row.append(element('p', 'fc-name', task.course_name || task.course_id || '课程名称未提供'), badge);
+      const key = task.task_id || task.course_id;
+      present.add(key);
+      let nodes = taskNodes.get(key);
+      if (!nodes) {
+        const item = element('li', 'fc-task', '');
+        const row = element('div', 'fc-row', '');
+        nodes = {item, segment:element('i','',''), name:element('p','fc-name',''), badge:element('span','fc-tag',''), meta:element('p','fc-meta',''), message:element('p','fc-message',''), result:element('p','fc-meta','')};
+        row.append(nodes.name, nodes.badge);
+        item.append(row, nodes.meta, nodes.message, nodes.result);
+        taskNodes.set(key, nodes);
+      }
+      const {item, segment, name, badge, meta, message, result} = nodes;
+      if (item.dataset.status !== task.status) {
+        item.dataset.status = badge.dataset.status = segment.dataset.status = task.status;
+      }
+      updateText(name, task.course_name || task.course_id || '课程名称未提供');
+      updateText(badge, labels[task.status] || '状态未识别');
+      segment.title = (task.course_name || task.course_id || '课程') + ' · ' + badge.textContent;
       const checked = task.attempts && task.last_checked_at > 0 ? new Date(task.last_checked_at * 1000) : null;
       const time = checked && !Number.isNaN(checked.getTime()) ? checked.toLocaleTimeString('zh-CN', {hour12:false}) : '未提供';
-      item.append(row, element('p', 'fc-meta', '尝试 ' + (task.attempts ?? '—') + ' 次 · 最近检查 ' + time));
-      if (task.last_msg) item.append(element('p', 'fc-message', task.last_msg));
-      if (task.last_result && task.last_result !== task.last_msg) item.append(element('p', 'fc-meta', task.last_result));
-      fragment.append(item);
+      updateText(meta, '尝试 ' + (task.attempts ?? '—') + ' 次 · 最近检查 ' + time);
+      updateText(message, task.last_msg || '');
+      message.hidden = !task.last_msg;
+      const resultText = task.last_result && task.last_result !== task.last_msg ? task.last_result : '';
+      updateText(result, resultText);
+      result.hidden = !resultText;
+      const nextItem = previousItem ? previousItem.nextSibling : list.firstChild;
+      if (nextItem !== item) list.insertBefore(item, nextItem);
+      const nextSegment = previousSegment ? previousSegment.nextSibling : strip.firstChild;
+      if (nextSegment !== segment) strip.insertBefore(segment, nextSegment);
+      previousItem = item;
+      previousSegment = segment;
     });
-    if (!items.length) fragment.append(element('li', 'fc-empty', '暂无计划任务，请回工作台添加。'));
-    list.replaceChildren(fragment);
+    for (const [key, nodes] of taskNodes) {
+      if (!present.has(key)) {
+        nodes.item.remove();
+        nodes.segment.remove();
+        taskNodes.delete(key);
+      }
+    }
+    if (!items.length && !empty.isConnected) list.append(empty);
+    if (items.length) empty.remove();
   };
+  // 两个视图共用同一份课表和预留状态，退出后放回原位置。
+  const week=document.getElementById('xkSchedulePanel');
+  const anchor=document.createComment('week');
+  week.before(anchor);
   window.openFocus = function () {
     find('focusStopMessage').textContent = '';
-    if (!dialog.open) dialog.showModal();
+    if (dialog.open) return;
+    find('focusWeek').append(week);
+    dialog.showModal();
+    dialog.scrollTop=0;
     window.renderFocus();
   };
   find('focusClose').addEventListener('click', () => dialog.close());
-  dialog.addEventListener('close', () => { dialog.dataset.running = 'false'; });
+  dialog.addEventListener('close', () => { if (!dialog.open) anchor.after(week); });
   find('focusStop').addEventListener('click', async () => {
-    if (stopping || typeof monitoring === 'undefined' || !monitoring) return;
+    if (stopping || !monitoring) return;
     stopping = true;
     find('focusStopMessage').textContent = '';
     window.renderFocus();

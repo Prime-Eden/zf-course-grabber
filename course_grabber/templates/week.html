@@ -1,31 +1,109 @@
 <style>
-.week-tools{display:flex;flex-wrap:wrap;align-items:center;gap:6px;padding-bottom:9px;color:var(--text-2);font-size:12px}
-.week-tools button{margin-left:auto}
-.week-tools button+button{margin-left:0}
-#xkMiniTable{font-size:12px}
-.week-grid{display:grid;grid-template-columns:30px repeat(7,minmax(0,1fr));grid-auto-rows:minmax(34px,auto);gap:2px}
-.week-grid>*{display:flex;align-items:center;justify-content:center}
-.week-grid span{color:var(--text-2);font-size:12px}
-.week-grid .slot{position:relative;background:var(--raised);border-radius:4px;border:1px solid transparent;min-width:0;padding:0}
-.week-grid .slot:hover,.week-grid .slot:focus-visible{border-color:var(--brand);z-index:1}
-.week-grid .slot:hover:before{content:'+';color:var(--brand)}
-.week-grid .slot[aria-pressed=true]{background:repeating-linear-gradient(-45deg,transparent 0 4px,var(--brand-soft) 4px 8px);border-color:var(--brand);color:var(--brand)}
-.week-grid .slot[aria-pressed=true]:hover:before{content:'−'}
-.week-grid .courses{flex-direction:column;align-items:stretch;gap:2px}
-.week-grid .event{flex:1;overflow-wrap:anywhere;font-size:12px;line-height:1.4;padding:4px;border:0;border-radius:4px;color:var(--tone);background:color-mix(in srgb,var(--tone) 13%,var(--surface));border-left:3px solid currentColor}
-.week-grid .event:hover,.week-grid .event:focus-visible{background:color-mix(in srgb,var(--tone) 24%,var(--surface))}
-.week-grid .event small,.week-grid .event .weeks{display:block;font-size:11px;color:inherit}
-.week-note{color:var(--text-2);font-size:12px;padding-top:8px;line-height:1.6}
-.week-note button{margin:3px}
+.week-tools{display:flex;flex-wrap:wrap;align-items:center;gap:8px;padding:0 0 12px;color:var(--text-2);font:12px/1.5 var(--font)}
+.week-tools b{font-weight:500;font-variant-numeric:tabular-nums;color:var(--brand)}
+.week-tools button{margin-left:auto;min-height:34px;padding:5px 10px}
+.week-tools [data-zoom]{display:none;margin-left:0}
+.week-scroll{overflow-x:auto;overscroll-behavior-x:contain;border-radius:6px;scrollbar-width:thin}
+.week-scroll:focus-visible{outline:2px solid var(--brand);outline-offset:3px}
+.week-grid{display:grid;grid-template-columns:28px repeat(7,minmax(0,1fr));grid-auto-rows:minmax(36px,auto);gap:3px;font-family:var(--font)}
+.week-grid>*{display:flex;align-items:center;justify-content:center;min-width:0}
+.week-grid>span{color:var(--text-2);font:11px/1.5 var(--mono);font-variant-numeric:tabular-nums}
+.week-grid .slot{position:relative;background:var(--raised);border-radius:5px;border:1px solid transparent;min-width:0;padding:0;min-height:36px;touch-action:manipulation;color:var(--text-2);font:11px var(--font)}
+.week-grid .slot[aria-pressed=true]{background:repeating-linear-gradient(-45deg,var(--surface) 0 4px,var(--brand-soft) 4px 8px);border-color:var(--brand);color:var(--brand)}
+.week-grid .courses{flex-direction:column;align-items:stretch;gap:3px;min-width:0}
+.week-grid .event{flex:1;min-width:0;max-width:100%;overflow:hidden;text-align:left;font:13px/1.4 var(--font);padding:6px 5px;border:1px solid transparent;border-radius:5px;color:var(--text);background:color-mix(in srgb,var(--tone) 15%,var(--surface));border-left:3px solid var(--tone);touch-action:manipulation}
+.week-grid .event-name{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden;overflow-wrap:anywhere;line-height:1.45;max-height:2.9em;font-weight:500;color:inherit}
+.week-grid .event small,.week-grid .event .weeks{display:block;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;font-size:11px;line-height:1.5;color:var(--text-2);margin-top:3px}
+.week-grid .event[aria-pressed=true]{border-color:var(--brand);background:var(--brand-soft);box-shadow:inset 0 0 0 1px var(--brand)}
+.week-grid :is(.event,.slot):focus-visible,.week-tools button:focus-visible,.week-note button:focus-visible{outline:2px solid var(--brand);outline-offset:2px;z-index:1}
+.week-grid :is(.event,.slot):active{filter:brightness(.94)}
+.week-note{color:var(--text-2);font:12px/1.6 var(--font);padding-top:10px}
+.week-note button{margin:3px;max-width:100%;overflow-wrap:anywhere}
+.week-grid .class-preview{z-index:3;pointer-events:none;border:2px dashed var(--brand);border-radius:5px;background:color-mix(in srgb,var(--brand) 12%,transparent);min-width:0}
+.week-note:not(:has(button)):has(~ .week-preview-status:not(:empty)){display:none}
+.week-preview-status{display:block;color:var(--brand);font:12px/1.6 var(--font);padding-top:10px;overflow-wrap:anywhere}
+.week-preview-status:empty{display:none}
+@keyframes week-preview-in{from{opacity:0;transform:scale(.96)}to{opacity:1;transform:scale(1)}}
+@media(prefers-reduced-motion:no-preference){.week-grid .class-preview{animation:week-preview-in .18s ease-out}}
+@media(hover:hover) and (pointer:fine){
+  .week-grid .slot:hover{border-color:var(--brand);background:var(--brand-soft)}
+  .week-grid .slot:hover:before{content:'+';color:var(--brand)}
+  .week-grid .slot[aria-pressed=true]:hover:before{content:'−';margin-right:3px}
+  .week-grid .event:hover{border-color:var(--brand);background:var(--brand-soft)}
+}
+@media(prefers-reduced-motion:no-preference){.week-grid :is(.event,.slot){transition:background-color .14s,border-color .14s,box-shadow .14s}}
 @media(max-width:600px){
-  .week-grid{grid-template-columns:20px repeat(7,minmax(0,1fr));grid-auto-rows:minmax(38px,auto)}
-  .week-grid .event{font-size:11px;padding:2px;border-left-width:2px}
-  .week-grid .event small{display:none}
-  .week-tools button{min-height:36px}
+  .week-grid{grid-template-columns:20px repeat(7,minmax(0,1fr));grid-auto-rows:minmax(40px,auto);gap:2px}
+  .week-scroll.zoomed .week-grid{min-width:640px}
+  .week-scroll:not(.zoomed) .event{padding:3px 1px;font-size:12px;text-align:center;border-left-width:2px}
+  .week-scroll:not(.zoomed) .event-name{text-wrap:balance}
+  .week-scroll:not(.zoomed) .event small{display:none}
+  .week-scroll:not(.zoomed) .event .weeks{white-space:normal;overflow-wrap:anywhere;font-size:10px;max-height:3em}
+  .week-grid>span:first-child,.week-grid>span[style]{position:sticky;left:0;z-index:2;background:var(--surface)}
+  .week-scroll.zoomed:before{content:"左右滑动查看整周";font-size:11px;color:var(--text-2);position:sticky;left:0}
+  .week-grid .slot{min-height:40px}
+  .week-tools button{min-height:40px;padding-inline:6px}
+  .week-tools [data-zoom]{display:block}
+  .week-tools{gap:4px}
 }
 </style>
 <script>
 const heldSlots=new Set();
+let classPreview=null;
+function clearClassPreview(){
+  classPreview=null;
+  const table=document.getElementById('xkMiniTable');
+  if(!table)return;
+  table.querySelectorAll('.class-preview').forEach(node=>node.remove());
+  const status=table.querySelector('[data-preview-status]');
+  if(status)status.textContent='';
+}
+function previewClass(time,name){
+  clearClassPreview();
+  classPreview={time,name};
+  const times=xkParseTime(time);
+  const slots=new Set();
+  let unknown=!times.length;
+  times.forEach(t=>{
+    if(t.day<1||t.day>7||t.period_start<1||t.period_end>12||t.period_end<t.period_start){unknown=true;return}
+    for(let p=t.period_start;p<=t.period_end;p++)slots.add(slotKey(t.day,p));
+  });
+  let overlap=false;
+  if(xkLoaded)xkEvents.forEach(course=>course.times.forEach(t=>{
+    for(let p=Math.max(1,t.period_start);p<=Math.min(12,t.period_end);p++){
+      if(slots.has(slotKey(t.day,p)))overlap=true;
+    }
+  }));
+  const messages=[];
+  if(unknown)messages.push('时间未知或部分节次超出课表，请核对原始时间');
+  if(!xkLoaded)messages.push('课表尚未同步，无法判断已选课程重叠');
+  else if(overlap)messages.push('与已选课程节次重叠，需核对周次');
+  else if(slots.size)messages.push('未发现已选课程节次重叠');
+  if([...slots].some(key=>heldSlots.has(key)))messages.push('与预留时段重叠');
+  const message=(name?String(name)+'：':'')+messages.join('；');
+  const table=document.getElementById('xkMiniTable');
+  const grid=table&&table.querySelector('.week-grid');
+  if(grid){
+    slots.forEach(key=>{
+      const [day,period]=key.split('-').map(Number);
+      const mark=document.createElement('div');
+      mark.className='class-preview';
+      mark.setAttribute('aria-hidden','true');
+      mark.style.gridArea=(period+1)+'/'+(day+1);
+      grid.appendChild(mark);
+    });
+    let status=table.querySelector('[data-preview-status]');
+    if(!status){
+      status=document.createElement('div');
+      status.className='week-preview-status';
+      status.dataset.previewStatus='';
+      status.setAttribute('role','status');
+      table.appendChild(status);
+    }
+    status.textContent=message;
+  }
+  return message;
+}
 function slotKey(day,period){return day+'-'+period}
 function reservedConflict(time){
   return xkParseTime(time).some(t=>{
@@ -45,11 +123,14 @@ function updateSlots(){
   for(const button of table.querySelectorAll('[data-slot]')){
     const held=heldSlots.has(button.dataset.slot);
     button.setAttribute('aria-pressed',held);
-    button.textContent=held?'留':'';
+    button.textContent=held?'已留':'';
+    const label=button.getAttribute('aria-label').replace(/^(取消预留|预留)/,'');
+    button.setAttribute('aria-label',(held?'取消预留':'预留')+label);
   }
   table.querySelector('[data-clear]').disabled=!heldSlots.size;
   table.querySelector('[data-count]').textContent='预留 '+heldSlots.size+' 节';
   refreshConflicts();
+  if(classPreview)previewClass(classPreview.time,classPreview.name);
 }
 function renderXkMini(){
   if(!xkLoaded)return;
@@ -63,9 +144,9 @@ function renderXkMini(){
       for(let p=Math.max(1,t.period_start);p<=Math.min(12,t.period_end);p++)cells[t.day-1][p-1].add(index);
     }
   });
-  const tones=['var(--info)','var(--ok)','var(--warn)','var(--brand)','var(--violet)'];
-  let html='<div class="week-tools">整学期 · 点击空格预留 <b data-count></b><button data-clear>清空预留</button></div>';
-  html+='<div class="week-grid"><span>节</span>'+days.map(day=>'<span>周'+day+'</span>').join('');
+  const tones=['brand','violet','warn','ok','info'];
+  let html='<div class="week-tools">点空格预留 <b data-count role="status" aria-live="polite"></b><button data-clear>清空预留</button><button data-zoom aria-pressed="false">放大</button></div>';
+  html+='<div class="week-scroll" tabindex="0" role="region" aria-label="整学期课表，可横向滚动；点击课程查看完整信息"><div class="week-grid"><span>节</span>'+days.map(day=>'<span>周'+day+'</span>').join('');
   for(let p=1;p<=12;p++)html+='<span style="grid-area:'+(p+1)+'/1">'+p+'</span>';
   cells.forEach((day,d)=>{
     for(let i=0;i<12;i++){
@@ -81,28 +162,35 @@ function renderXkMini(){
       html+='<div class="courses" style="'+place+'/span '+(end-i)+'">'+ids.map(id=>{
         const course=xkEvents[id];
         const weeks=course.times.filter(t=>t.day===d+1&&t.period_start<=end&&t.period_end>i).map(t=>t.weeks_str).filter(Boolean);
-        return '<button class="event" data-event="'+id+'" style="--tone:'+tones[id%tones.length]+'" title="'+esc(course.time)+'">'+esc(course.name)+
+        return '<button class="event" style="--tone:var(--'+tones[id%tones.length]+')" data-event="'+id+'" aria-pressed="'+(xkSel===id)+'" aria-label="'+esc(course.name+'，'+course.time+'，查看详情')+'" title="'+esc(course.name+' '+course.time)+'"><span class="event-name">'+esc(course.name)+'</span>'+
           (ids.length>1?'<span class="weeks">'+esc(weeks.join('、')||course.weeks||'周次待查')+'</span>':'')+
           (end-i>=2&&ids.length===1?'<small>'+esc(course.place)+'</small>':'')+'</button>';
       }).join('')+'</div>';
       i=end-1;
     }
   });
-  html+='</div><div class="week-note">预留仅在本页提示，不阻止选课。';
+  html+='</div></div><div class="week-note">显示整学期课程。预留仅在本页提示，不阻止选课。';
   if(unscheduled.length)html+=' 时间待核对：'+unscheduled.map(i=>'<button data-event="'+i+'">'+esc(xkEvents[i].name)+'</button>').join('');
   table.innerHTML=html+'</div>';
   document.getElementById('weekStatus').textContent=xkEvents.length+' 门';
   table.onclick=e=>{
     const button=e.target.closest('button');
     if(!button)return;
+    if(button.hasAttribute('data-zoom')){
+      const zoomed=table.querySelector('.week-scroll').classList.toggle('zoomed');
+      button.setAttribute('aria-pressed',zoomed);
+      button.textContent=zoomed?'整周':'放大';
+      return;
+    }
     if(button.hasAttribute('data-event')){
       xkShowDetail(Number(button.dataset.event));
+      table.querySelectorAll('.event').forEach(node=>node.setAttribute('aria-pressed',node.dataset.event===button.dataset.event));
       document.getElementById('xkCourseDetail').scrollIntoView({block:'nearest'});
       return;
     }
     const slot=button.dataset.slot;
-    if(!slot)heldSlots.clear();
-    else if(!heldSlots.delete(slot))heldSlots.add(slot);
+    if(button.hasAttribute('data-clear'))heldSlots.clear();
+    else if(slot&&!heldSlots.delete(slot))heldSlots.add(slot);
     updateSlots();
   };
   updateSlots();
