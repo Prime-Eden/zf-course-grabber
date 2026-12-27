@@ -5,7 +5,7 @@ body:has(#focusDialog[open]){overflow:hidden}
 @starting-style{ #focusDialog[open]{opacity:0;transform:translateY(6px)}}
 .fc-shell{width:min(1440px,100%);margin:auto;padding:0 clamp(16px,4vw,64px) 32px}
 .fc-header,.fc-row,.fc-actions,.fc-heading{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
-.fc-header{position:sticky;top:0;z-index:3;background:var(--bg);padding:16px 0;box-shadow:0 0 0 100vmax var(--bg);clip-path:inset(0 -100vmax);border-bottom:1px solid var(--border)}
+.fc-header{position:sticky;top:0;z-index:3;padding:12px 14px;margin-top:10px;border:1px solid var(--rim,var(--border));border-radius:18px}
 .fc-header h2{font-size:16px;font-weight:600;letter-spacing:-.02em;display:flex;align-items:center}
 .fc-header h2 span{color:var(--brand);margin-right:8px}
 .fc-actions{margin-left:auto}
@@ -63,7 +63,7 @@ body:has(#focusDialog[open]){overflow:hidden}
   .fc-main{grid-template-columns:minmax(0,1fr)}
   .fc-heading{margin:20px 0}
   .fc-stamp{text-align:left}
-  .fc-header{padding:12px 0;gap:8px}
+  .fc-header{padding:8px;gap:8px}
   .fc-actions{gap:8px}
   .fc-actions button{min-height:40px;padding-inline:10px;font-size:13px}
   .fc-summary{justify-content:space-between}
@@ -86,8 +86,7 @@ body:has(#focusDialog[open]){overflow:hidden}
 #focusDialog .fc-flow::before,#focusDialog .fc-flow::after{content:"";position:absolute;width:min(65vw,760px);aspect-ratio:1;border-radius:50%;filter:blur(70px);opacity:.12;background:radial-gradient(circle,var(--fc-blue),transparent 65%);top:-35%;right:-12%}
 #focusDialog .fc-flow::after{top:35%;right:40%;background:radial-gradient(circle,var(--fc-violet),transparent 65%);opacity:.08}
 #focusDialog[open] .fc-flow::before{animation:focusLightDrift 18s ease-in-out infinite alternate}
-#focusDialog .fc-header{background:color-mix(in srgb,var(--bg) 82%,transparent);backdrop-filter:blur(24px) saturate(140%);box-shadow:none;clip-path:none}
-#focusDialog .fc-header::after{content:"";position:absolute;left:0;right:0;bottom:-1px;height:1px;background:linear-gradient(90deg,var(--fc-blue),var(--fc-violet) 45%,var(--fc-cyan));opacity:.65}
+#focusDialog .fc-header{background:color-mix(in srgb,var(--bg) 82%,transparent);backdrop-filter:blur(24px) saturate(140%);box-shadow:var(--lift,var(--shadow))}
 #focusDialog .fc-header h2 span{background:linear-gradient(120deg,var(--brand),var(--fc-violet));background-clip:text;color:transparent}
 #focusDialog .fc-heading{padding:20px 0 24px;border-bottom:1px solid color-mix(in srgb,var(--fc-blue) 22%,var(--border));margin-bottom:28px}
 #focusDialog #focusMode{letter-spacing:-.035em;text-wrap:balance}

@@ -345,6 +345,7 @@ input[type=checkbox],input[type=radio]{accent-color:var(--brand)}
 
 <div class="rail-tools">
   <span class="rail-label">工具</span>
+  <button aria-label="工作台导览" onclick="startTour()"><svg class="ui-icon" aria-hidden="true" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M9 9a3 3 0 1 1 4 3c-1 .5-1 1-1 2m0 3v.1"/></svg><span>工作台导览</span></button>
   <button aria-label="离线挑课" onclick="document.getElementById('openPlanner').click()"><svg class="ui-icon" aria-hidden="true"><use href="#ui-list"/></svg><span>离线挑课</span></button>
   <button aria-label="显示设置" onclick="document.getElementById('displayOptions').showModal()"><svg class="ui-icon" aria-hidden="true"><use href="#ui-tune"/></svg><span>显示设置</span></button>
 </div>
@@ -378,6 +379,11 @@ input[type=checkbox],input[type=radio]{accent-color:var(--brand)}
 <button class="exit-mobile" aria-label="退出登录" onclick="doLogout()"><svg class="ui-icon" aria-hidden="true"><use href="#ui-exit"/></svg></button>
 </div>
 </div>
+<aside id="workTour" hidden aria-label="工作台导览">
+  <div><b>工作台导览</b><span></span><button class="push">跳过</button></div>
+  <section aria-live="polite"><h2></h2><p></p></section>
+  <footer><button>上一步</button><button class="push btn-pri">开始导览</button></footer>
+</aside>
 <dialog id="displayOptions">
   <form method="dialog">
     <div class="panel-h">工作台显示设置<button class="push">完成</button></div>
@@ -393,7 +399,7 @@ input[type=checkbox],input[type=radio]{accent-color:var(--brand)}
       <label><input type="checkbox" value="round"> 教务轮次参数</label>
     </fieldset>
     <p>在选班时设置监控间隔。恢复计划后，间隔会重置为默认值。</p>
-    <p>显示偏好自动保存在此浏览器。</p>
+    <p>显示偏好自动保存在此浏览器。 <button type="button" onclick="this.closest('dialog').close();startTour()">重看导览</button></p>
   </form>
 </dialog>
 <dialog id="termDialog" aria-labelledby="termTitle" aria-describedby="termHelp">
@@ -521,7 +527,7 @@ input[type=checkbox],input[type=radio]{accent-color:var(--brand)}
 
 </section>
 <section class="panel" id="xkSchedulePanel">
-  <div class="panel-h"><svg class="ui-icon" aria-hidden="true"><use href="#ui-calendar"/></svg>已选周课表 <span class="sub" id="weekStatus"></span>
+  <div class="panel-h"><svg class="ui-icon" aria-hidden="true"><use href="#ui-calendar"/></svg><span id="weekTitle">已选周课表</span><select id="personalTerm" aria-label="个人课表学期" hidden></select> <span class="sub" id="weekStatus"></span>
     <button class="push" id="syncWeek" onclick="syncXkSchedule()"><svg class="ui-icon" aria-hidden="true"><use href="#ui-refresh"/></svg>同步课表</button>
     <button onclick="toggleXkPanel()" id="xkPanelToggle" aria-expanded="true">收起</button>
   </div>
@@ -540,12 +546,13 @@ input[type=checkbox],input[type=radio]{accent-color:var(--brand)}
 
 <div class="panel-h"><svg class="ui-icon" aria-hidden="true"><use href="#ui-calendar"/></svg>课表查询
 
-<select id="kbXn" onchange="loadSchedule()"><option value="2025">2025-2026</option><option value="2026" selected>2026-2027</option><option value="2027">2027-2028</option><option value="2028">2028-2029</option></select>
+<select id="kbXn" aria-label="个人课表学年" onchange="loadSchedule()"></select>
 
 <span class="sem-radios"><label><input type="radio" name="kbXq" value="3" checked onchange="loadSchedule()"> 第1学期</label><label><input type="radio" name="kbXq" value="12" onchange="loadSchedule()"> 第2学期</label></span>
 </div>
 
 <div class="schedule-toolbar">
+<button onclick="loadSchedule()">重新查询</button>
 
 <details class="schedule-select" id="fieldFilter">
 
@@ -670,13 +677,10 @@ let selectionTermKey='', searchSequence=0;
 function acceptSelectionTerm(term){
   if(!term)return;
   const key=[term.xnm,term.xqm,term.generation].join('|');
-  if(!selectionTermKey.startsWith([term.xnm,term.xqm,''].join('|'))){
-    heldSlots.clear();
-    refreshConflicts();
-  }
-  if(key!==selectionTermKey){selectionTermKey=key;searchSequence++;pageCache={};lastSearchData=null;xkEvents=[];xkLoaded=false;weekSequence++;xkClearDetail();
-    document.getElementById('weekStatus').textContent='';
-    document.getElementById('xkMiniTable').innerHTML='<div class="empty">请同步当前学期课表</div>';}
+  if(key===selectionTermKey)return;
+  const changed=!selectionTermKey.startsWith([term.xnm,term.xqm,''].join('|'));
+  selectionTermKey=key;searchSequence++;pageCache={};lastSearchData=null;
+  if(!entryBlock)resetWeek(changed);
 }
 function selectionPayload(){
   if(!lastSearchData||!lastSearchData.term)throw new Error('请先查询当前目标学期课程');
@@ -747,7 +751,7 @@ async function refreshAll(force=true){
   if(!monitoring||syncFailed)refreshTasks();
   if(activePage==='xk'){
     doSearch();
-    if(!xkLoaded)syncXkSchedule();
+    if(!entryBlock&&!xkLoaded)syncXkSchedule();
   }
   return h;
 }
@@ -790,10 +794,84 @@ async function showMain(health){
   loadCategories(health||await getHealth(true));
   navTo('xk');
   refreshTasks();
-  if(!xkLoaded)syncXkSchedule();
+  if(!entryBlock&&!xkLoaded)syncXkSchedule();
+  if(!planner.open&&!document.querySelector('dialog[open]')){
+    try{if(!localStorage.getItem('dashboard-tour-v1'))startTour(true)}catch{}
+  }
 }
 
 const workspace=document.getElementById('page-xk');
+const tour=document.getElementById('workTour');
+const tourSteps=[
+  ['#xkSchedulePanel .panel-h','先看上课时间','非选课期可切换学期，点「同步课表」查看个人课表。选课开放后，这里显示目标学期的已选课程。'],
+  ['#catalogPanel .panel-h','从课程库挑课','展开教学班可预览时间和冲突。选课还没开放时，可以先用「离线挑课」保存候选。'],
+  ['#taskPanel .panel-h','核对计划再启动','在「监视项」选择要看的信息。恢复计划不会启动监控，启动前请核对阶段和全部课程。'],
+  ['.views','切换工作区','「排课」方便对照课表，「监控」集中展示任务。按场景切换，已经加入的计划会保留。'],
+  ['.focus-launch','专注查看进度','Focus 保留任务和课表，返回工作台不会停止监控。以后可在「工具」或「显示设置」重看导览。']
+];
+let tourIndex=-1,tourAnchor;
+const [skipTour,prevTour,nextTour]=tour.querySelectorAll('button');
+function placeTour(){
+  if(tour.hidden)return;
+  const rect=tourAnchor?.getBoundingClientRect();
+  const w=tour.offsetWidth,h=tour.offsetHeight;
+  const right=innerWidth-w-14,bottom=innerHeight-h-14;
+  let x=right,y=bottom-36;
+  if(rect){
+    x=rect.right+w+24<=innerWidth?rect.right+12:rect.left>=w+24?rect.left-w-12:rect.left;
+    y=x===rect.left?(rect.bottom+12<=bottom?rect.bottom+12:rect.top-h-12):rect.top;
+  }
+  tour.style.left=Math.max(12,Math.min(right,x))+'px';
+  tour.style.top=Math.max(12,Math.min(bottom,y))+'px';
+}
+function tourStep(index){
+  tourAnchor?.classList.remove('tour-highlight');
+  tourAnchor=null;
+  tourIndex=index;
+  if(index===tourSteps.length){endTour();return}
+  const [selector,title,body]=tourSteps[index]||['','第一次使用课序？','用五步了解课表、挑课和监控。可以随时跳过，之后从「显示设置」重看。'];
+  tour.hidden=false;
+  tour.querySelector('span').textContent=index<0?'':(index+1)+' / '+tourSteps.length;
+  tour.querySelector('h2').textContent=title;
+  tour.querySelector('p').textContent=body;
+  prevTour.hidden=index<=0;
+  nextTour.textContent=index<0?'开始导览':index===tourSteps.length-1?'完成':'下一步';
+  if(selector){
+    tourAnchor=document.querySelector(selector);
+    tourAnchor.classList.add('tour-highlight');
+    if(!tourAnchor.closest('.toolbar'))tourAnchor.scrollIntoView({block:'center',behavior:'instant'});
+  }
+  placeTour();
+}
+function startTour(invite=false){
+  if(!invite){
+    if(activePage!=='xk')navTo('xk',false);
+    setView('overview');
+  }
+  tourStep(invite?-1:0);
+  window.addEventListener('resize',placeTour);
+  window.addEventListener('scroll',placeTour,true);
+}
+function endTour(){
+  if(tour.hidden)return;
+  tourAnchor?.classList.remove('tour-highlight');
+  tourAnchor=null;
+  tour.hidden=true;
+  window.removeEventListener('resize',placeTour);
+  window.removeEventListener('scroll',placeTour,true);
+  try{localStorage.setItem('dashboard-tour-v1','done')}catch{}
+}
+skipTour.onclick=endTour;
+prevTour.onclick=()=>tourStep(tourIndex-1);
+nextTour.onclick=()=>tourIndex<0?startTour():tourStep(tourIndex+1);
+document.addEventListener('keydown',e=>{if(e.key==='Escape')endTour()});
+document.addEventListener('click',e=>{
+  if(tour.hidden||tour.contains(e.target))return;
+  if(tourAnchor?.contains(e.target)&&!e.target.closest('button,select,input'))tourStep(tourIndex+1);
+  else endTour();
+},true);
+
+
 const viewButtons=document.querySelectorAll('.views button');
 function setView(view){
   clearClassPreview();
@@ -904,11 +982,15 @@ document.addEventListener('visibilitychange',()=>{
 
 let entryBlock='';
 function loadCategories(h){
-  renderHealthStrip(h);
+  const previous=!!entryBlock;
   const state=entryState(h);
   entryBlock=h.ok?'':state==='confirmation_required'?'选择目标学期后即可加载课程。':
     state==='not_open'?'选课暂未开放，可先使用离线挑课规划课程。':entryMessage(h);
-  for(const control of document.querySelectorAll('#catalogPanel .filter-bar :is(input[type=search],select,button),#syncWeek')){
+  renderHealthStrip(h);
+  if(previous!==!!entryBlock)resetWeek();
+  document.getElementById('weekTitle').textContent=entryBlock?'个人课表 · 只读':'已选周课表';
+  personalTerm.hidden=!entryBlock;
+  for(const control of document.querySelectorAll('#catalogPanel .filter-bar :is(input[type=search],select,button)')){
     control.disabled=!!entryBlock;
   }
   categories=h.ok?h.categories||[]:[];
@@ -1392,30 +1474,78 @@ function updateMonUI(){
   renderFocus();
 }
 
-let scheduleCache=[];let icsCache=[];
-function initScheduleYearSelect(){const sel=document.getElementById('kbXn');if(!sel)return;const cur=sel.value||'2026';sel.innerHTML='';for(let y=2031;y>=2000;y--){const o=document.createElement('option');o.value=String(y);o.textContent=y+'-'+(y+1);if(String(y)===cur)o.selected=true;sel.appendChild(o)}}
-initScheduleYearSelect();
-function scheduleFields(){return Array.from(document.querySelectorAll('#fieldFilter .fld')).filter(function(x){return x.checked}).map(function(x){return x.value})}
-function splitCell(text){text=String(text||'').replace(/浙大城市学院/g,'');const tokens=text.split(/\s+/).filter(Boolean);const out={name:'',time:'',weeks:'',location:'',teacher:'',classNo:'',classComp:'',remark:'',hoursComp:'',weekHours:'',totalHours:'',exam:'',credit:'',teachMode:'',nature:'',partial:false};const surnames='王李张刘陈杨黄赵吴周徐孙马朱胡郭何高林罗郑梁谢宋唐许韩冯邓曹彭曾肖田董袁潘蒋蔡余杜叶程苏魏吕丁任沈姚卢姜崔钟谭陆汪范金石廖贾夏韦傅方白邹孟熊秦邱江尹薛闫段雷侯龙史陶黎贺顾毛郝龚邵万钱严覃武戴莫孔向汤';const courseWords=['基础','原理','设计','技术','工程','英语','数学','物理','化学','体育','思政','实践','实验','导论','概论','分析','应用','系统','电路','电子','材料','管理','经济','法律','文化','专业','训练','方法','科学','研究','创新','创业','心理','健康','职业','规划','艺术','音乐','美术','写作','阅读','听力','口语','翻译','测试','建模','算法','编程','数据库','网络','软件','硬件','自动','信号','通信','机械','土木','建筑','生物','医学','护理','药学','法学','新闻','传播','制造','哲学','逻辑','历史','地理','综合','拓展','选修','必修','限选','通识','专项','竞赛','实训','实习','课程','教学','原理','理论'];function isPerson(t){if(!t||t.length<2||t.length>4)return false;for(const ch of t){if(ch<'一'||ch>'鿿')return false}return surnames.indexOf(t[0])>-1}function isCourse(t){if(!t||t.length<2)return false;for(const w of courseWords){if(t.indexOf(w)>-1)return true}for(const ch of t){if(/\d/.test(ch)||/[a-zA-Z]/.test(ch))return true}return t.length>=4&&!isPerson(t)}let teachers=[];let nums=[];for(const t of tokens){if(/^(?:\([\d-]+节\))?\d+-\d+周/.test(t)){const tm=t.match(/\((\d+-\d+节)\)/);if(tm)out.time=tm[1];const w=t.match(/\d+-\d+周(?:[,，]\d+-\d+周)*/);if(w){out.weeks=w[0];out.partial=/,|，/.test(out.weeks)||/单周|双周|隔周/.test(t)}continue}if(/^[\u4e00-\u9fa5]+$/.test(t)){if(/校内|场地|楼|室/.test(t)){if(out.location.indexOf(t)===-1)out.location+=(out.location?' · ':'')+t;continue}if(/必修|选修|限选/.test(t)){out.nature=t;continue}if(/考查|考试|实践|论文/.test(t)){out.exam=t;continue}if(/面授|线上|混合|授课/.test(t)){out.teachMode=t;continue}if(isCourse(t)&&!out.name){out.name=t;continue}if(isPerson(t)){if(teachers.indexOf(t)===-1)teachers.push(t);continue}if(!out.name){out.name=t;continue}continue}if(/教[一二三四五六七八九十\d]?\d+|楼|室|校内|场地/.test(t)){if(out.location.indexOf(t)===-1)out.location+=(out.location?' · ':'')+t;continue}if(/讲课|实验|上机/.test(t)){out.hoursComp+=(out.hoursComp?' ':'')+t;continue}if(/;/.test(t)){out.classComp=t;continue}if(/^\(/.test(t)){out.classNo=t;continue}if(/^\d+\.\d+$/.test(t)&&!out.credit){out.credit=t;continue}if(/^\d+$/.test(t)){nums.push(t);continue}if(!out.classNo&&/-/.test(t)){out.classNo=t;continue}}if(teachers.length)out.teacher=teachers.join('、');if(nums.length>0&&!out.weekHours)out.weekHours=nums[0];if(nums.length>1&&!out.totalHours)out.totalHours=nums[1];return out}
+let icsCache=null;
+const personalTerm=document.getElementById('personalTerm');
+const kbYear=document.getElementById('kbXn');
+const month=new Date().getMonth()+1;
+const currentYear=String(month>=9?year:year-1);
+const currentSemester=month>=9||month===1?'3':'12';
+for(let y=year+1;y>=2000;y--){
+  kbYear.add(new Option(y+'–'+(y+1),String(y)));
+  for(const semester of ['12','3'])personalTerm.add(new Option(termLabel({xnm:y,xqm:semester}),y+'-'+semester));
+}
+kbYear.value=currentYear;
+document.querySelector('input[name=kbXq][value="'+currentSemester+'"]').checked=true;
+personalTerm.value=currentYear+'-'+currentSemester;
+personalTerm.onchange=()=>{resetWeek();syncXkSchedule()};
+let scheduleSequence=0;
+async function personalSchedule(term){
+  const response=await fetch('/api/schedule',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(term)});
+  const data=await response.json();
+  const code=data.error_kind||data.code;
+  const errors={
+    session:'登录已失效，请重新登录后查询个人课表。',
+    dependency_missing:'个人课表需要本机安装 Playwright 和 Edge，请检查运行环境。',
+    invalid_term:'学年或学期无效，请重新选择。',
+    not_implemented:'当前版本尚未接入个人课表，请先在教务官网查看。',
+    data_missing:'教务没有返回完整课表，请核对学期后重试。',
+    network:'暂时无法连接教务系统，请稍后再试。',
+    query_failed:'个人课表查询失败，请稍后重新查询。'
+  };
+  if(!response.ok||data.ok!==true)throw Error((code==='query_failed'&&data.error)||errors[code]||(data.error==='Not logged in'?errors.session:data.error)||errors.query_failed);
+  if(data.term&&(String(data.term.xnm)!==term.xnm||String(data.term.xqm)!==term.xqm))throw Error('返回的学期与所选学期不符，请重新同步。');
+  if(!Array.isArray(data.courses)||data.courses.some(e=>!e||!e.name))throw Error(errors.data_missing);
+  return data;
+}
+function scheduleError(error){
+  if(error instanceof SyntaxError)return '助手返回的课表格式异常，请重新查询。';
+  return error.message==='Failed to fetch'?'无法连接本地助手，请检查服务是否运行。':error.message;
+}
 
-async function loadSchedule(){const c=document.getElementById('scheduleContent');c.innerHTML='<div class="empty">加载中...</div>';try{const r=await fetch('/api/schedule',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({xnm:document.getElementById('kbXn').value,xqm:document.querySelector('input[name="kbXq"]:checked').value})});const d=await r.json();if(!d.ok){if(d.available_years&&d.available_years.length){const ys=document.getElementById('kbXn');ys.innerHTML='';d.available_years.forEach(function(y){const o=document.createElement('option');o.value=String(y);o.textContent=y+'-'+(Number(y)+1);ys.appendChild(o)});ys.value=String(d.available_years[d.available_years.length-1])}c.innerHTML='<div class="empty">'+esc(d.error||'加载失败')+'</div>';return}scheduleCache=d.schedule||[];icsCache=d.courses||[];renderSchedule()}catch(e){c.innerHTML='<div class="empty">'+esc(e.message||'网络错误')+'</div>'}}
+async function loadSchedule(){
+  const sequence=++scheduleSequence;
+  const c=document.getElementById('scheduleContent');
+  const term={xnm:kbYear.value,xqm:document.querySelector('input[name="kbXq"]:checked').value};
+  c.innerHTML='<div class="empty">正在查询个人课表…</div>';
+  icsCache=null;
+  try{
+    const data=await personalSchedule(term);
+    if(sequence!==scheduleSequence)return;
+    icsCache=data.courses;
+    renderSchedule();
+  }catch(error){
+    if(sequence===scheduleSequence)c.innerHTML='<div class="empty">'+esc(scheduleError(error))+'</div>';
+  }
+}
 function dayIndex(d){d=String(d||'').replace(/星期/g,'').replace(/周/g,'').trim();const m={'一':1,'二':2,'三':3,'四':4,'五':5,'六':6,'日':7};return m[d]||parseInt(d)||0}
-function scheduleEvents(){const evs=icsCache.filter(function(e){return e&&e.name&&e.day});if(evs.length)return evs;const rows=scheduleCache;const out=[];if(rows.length<2)return out;const dayHeaders=(rows[1]||[]).slice(2).filter(Boolean);for(let i=2;i<rows.length;i++){const row=rows[i]||[];const dm=String(row[0]||'').match(/(\d+)-(\d+)节/);for(let j=2;j<Math.min(row.length,2+dayHeaders.length);j++){const cell=row[j];if(!cell||String(cell).trim()===''||String(cell).trim()==='无')continue;const p=splitCell(cell);if(!p.name)continue;let s=0,e=0;if(p.time){const tm=p.time.match(/(\d+)-(\d+)/);if(tm){s=parseInt(tm[1]);e=parseInt(tm[2])}}else if(dm){s=parseInt(dm[1]);e=parseInt(dm[2])}out.push({name:p.name,day:dayHeaders[j-2]||'',weeks_str:p.weeks,location:p.location,teacher:p.teacher,period_start:s,period_end:e})}}return out}
 function renderSchedule(){
   const c=document.getElementById('scheduleContent');
-  const evs=scheduleEvents();
+  const evs=icsCache;
+  if(!evs)return;
   if(!evs.length){c.innerHTML='<div class="empty">暂无课表数据</div>';return}
   const show={location:true,teacher:true};
   document.querySelectorAll('#fieldFilter .fld').forEach(function(cb){show[cb.value]=cb.checked});
   const pal=['#2563eb','#7c3aed','#db2777','#ea580c','#059669','#0891b2','#4f46e5','#ca8a04'];
   function color(name){let h=0;for(let i=0;i<name.length;i++){h=(h*31+name.charCodeAt(i))%1000000007}return pal[h%pal.length]}
+  const unplaced=[];
   const grid={};for(let d=1;d<=7;d++){grid[d]={};for(let p=1;p<=12;p++)grid[d][p]=[]}
   for(let i=0;i<evs.length;i++){
     const e=evs[i];
     const d=dayIndex(e.day);
     const s=parseInt(e.period_start)||0;
     const en=Math.max(parseInt(e.period_end)||s,s);
-    if(!d||!s||s>12)continue;
+    if(!grid[d]||s<1||en>12)unplaced.push(e.name+(e.period?' · '+e.period:''));
+    if(!grid[d]||s<1||s>12)continue;
     for(let p=Math.max(1,s);p<=Math.min(12,en);p++)grid[d][p].push(i)
   }
   const days=['一','二','三','四','五','六','日'];
@@ -1429,25 +1559,29 @@ function renderSchedule(){
       if(placed[d+'-'+p])continue;
       const arr=grid[d][p]||[];
       if(!arr.length){h+='<td class="empty-cell"></td>';continue}
-      const i=arr[0];
-      const e=evs[i];
-      const s=Math.min(Math.max(parseInt(e.period_start)||p,1),12);
-      const en=Math.min(Math.max(parseInt(e.period_end)||s,s),12);
-      const span=Math.max(1,en-s+1);
-      for(let q=s;q<=en;q++)placed[d+'-'+q]=true;
-      let card='<div class="schedule-block" style="background:'+color(e.name)+'">';
-      card+='<div class="sb-name">'+esc(e.name)+'</div>';
-      if(e.weeks_str)card+='<div class="sb-weeks">'+esc(e.weeks_str)+'</div>';
-      const bits=[];
-      if(show.location&&e.location)bits.push(esc(e.location));
-      if(show.teacher&&e.teacher)bits.push(esc(e.teacher));
-      if(bits.length)card+='<div class="sb-meta">'+bits.join(' · ')+'</div>';
-      card+='</div>';
-      h+='<td rowspan="'+span+'">'+card+'</td>';
+      let span=1;
+      while(p+span<=12&&grid[d][p+span].length===arr.length&&arr.every((id,i)=>grid[d][p+span][i]===id)){
+        placed[d+'-'+(p+span)]=true;
+        span++;
+      }
+      const cards=arr.map(i=>{
+        const e=evs[i];
+        let card='<div class="schedule-block" style="background:'+color(e.name)+'">';
+        card+='<div class="sb-name">'+esc(e.name)+'</div>';
+        if(e.weeks_str)card+='<div class="sb-weeks">'+esc(e.weeks_str)+'</div>';
+        const bits=[];
+        if(show.location&&e.location)bits.push(esc(e.location));
+        if(show.teacher&&e.teacher)bits.push(esc(e.teacher));
+        if(bits.length)card+='<div class="sb-meta">'+bits.join(' · ')+'</div>';
+        card+='</div>';
+        return card;
+      });
+      h+='<td rowspan="'+span+'">'+cards.join('')+'</td>';
     }
     h+='</tr>';
   }
   h+='</tbody></table></div>';
+  if(unplaced.length)h+='<p>节次待核实 · '+esc(unplaced.join('、'))+'</p>';
   c.innerHTML=h;
 }
 
@@ -1459,11 +1593,9 @@ function academicQuery(kind,prefix,listId,label,renderRow){
   const button=panel.querySelector('.exam-btn');
   const status=panel.querySelector('.query-status');
   const list=document.getElementById(listId);
-  const month=new Date().getMonth()+1;
-  const first=month>=9||month===1;
   for(let y=year+1;y>=year-8;y--)years.add(new Option(y+'–'+(y+1)+' 学年',String(y)));
-  years.value=String(month>=9?year:year-1);
-  panel.querySelector('input[value="'+(first?'3':'12')+'"]').checked=true;
+  years.value=currentYear;
+  panel.querySelector('input[value="'+currentSemester+'"]').checked=true;
   let pending;
   const errors={
     session:'登录已失效，请重新登录。',
@@ -1603,17 +1735,44 @@ function xkParseTime(t){const out=[];if(!t)return out;const dmap={'一':1,'二':
     const s=parseInt(m[2])||0;out.push({day:dmap[m[1]]||0,period_start:s,period_end:parseInt(m[3])||s,weeks_str:m[4]||''})}
   return out}
 let weekSequence=0;
-async function syncXkSchedule(){
-  const sequence=++weekSequence,box=document.getElementById('xkMiniTable');
-  xkClearDetail();xkLoaded=false;
+const syncWeekButton=document.getElementById('syncWeek');
+function resetWeek(clear=true){
+  weekSequence++;
+  syncWeekButton.disabled=false;
+  if(clear)heldSlots.clear();
+  xkEvents=[];xkLoaded=false;xkClearDetail();refreshConflicts();
   document.getElementById('weekStatus').textContent='';
-  if(entryBlock){
-    box.innerHTML='<div class="empty">暂时无法同步目标学期的已选课程。<br><button class="entry-action">查看我的课表</button></div>';
-    box.querySelector('button').onclick=()=>navTo('kbcx');
-    return;
-  }
-  box.innerHTML='<div class="empty">同步中…</div>';
+  const box=document.getElementById('xkMiniTable');
+  box.innerHTML=entryBlock
+    ?'<div class="empty">选好学期即可查询本人的课表，无需等选课开放。<br><button class="entry-action">查询个人课表</button></div>'
+    :'<div class="empty">点击「同步课表」查看目标学期已选课程。</div>';
+  if(entryBlock)box.querySelector('button').onclick=syncXkSchedule;
+}
+function personalEvent(e){
+  const day=dayIndex(e.day),start=Number(e.period_start),end=Number(e.period_end||start);
+  const valid=Number.isInteger(day)&&day>=1&&day<=7&&Number.isInteger(start)&&Number.isInteger(end)&&start>0&&end>=start;
+  const weeks=e.weeks_str||'';
+  return {name:e.name,teacher:e.teacher,place:e.location||'',nature:e.nature,weeks,
+    time:valid?'周'+'一二三四五六日'[day-1]+' 第'+start+'–'+end+'节 '+weeks:'节次待核实 '+weeks,
+    times:valid?[{day,period_start:start,period_end:end,weeks_str:weeks}]:[]};
+}
+async function syncXkSchedule(){
+  if(syncWeekButton.disabled)return;
+  resetWeek(false);
+  const sequence=weekSequence,box=document.getElementById('xkMiniTable');
+  syncWeekButton.disabled=true;
+  box.innerHTML='<div class="empty">'+(entryBlock?'正在查询个人课表，请稍候…':'正在同步已选课程…')+'</div>';
   try{
+    if(entryBlock){
+      const [xnm,xqm]=personalTerm.value.split('-');
+      const data=await personalSchedule({xnm,xqm});
+      if(sequence!==weekSequence)return;
+      xkEvents=data.courses.map(personalEvent);
+      xkLoaded=true;
+      if(xkEvents.length){renderXkMini();document.getElementById('weekStatus').textContent=xkEvents.length+' 个时段'}
+      else box.innerHTML='<div class="empty">所选学期暂无个人课表记录，可切换学期查看。</div>';
+      return;
+    }
     const r=await fetch('/api/selected',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'});
     const d=await r.json();
     if(sequence!==weekSequence)return;
@@ -1624,9 +1783,15 @@ async function syncXkSchedule(){
     const times=xkParseTime(c.time);const clean=function(s){return String(s||'').replace(/<br\s*\/?>/gi,' ').replace(/\s+/g,' ').trim()};
     return {selection_term:d.term,selection_generation:d.generation,name:c.name||c.title||'',course_id:c.course_id||'',class_id:c.class_id||'',do_id:c.do_id||'',kklxdm:c.kklxdm||'',teacher:clean(c.teacher),place:clean(c.place||c.location),credit:c.credit||'',category:c.category||'',nature:c.nature||'',weeks:c.weeks||'',time:clean(c.time),times:times};
     });xkLoaded=true;renderXkMini();
-  }catch(e){if(sequence===weekSequence)box.innerHTML='<div class="empty">'+esc(e.message||'网络错误')+'</div>'}
+  }catch(e){
+    if(sequence!==weekSequence)return;
+    xkLoaded=false;
+    box.innerHTML='<div class="empty">'+esc(scheduleError(e))+'</div>';
+  }finally{
+    if(sequence===weekSequence)syncWeekButton.disabled=false;
+  }
 }
-function xkShowDetail(i){const ev=xkEvents[i];if(!ev){return}xkSel=i;const d=document.getElementById('xkCourseDetail');let h='<div class="xk-d-name">'+esc(ev.name||'未命名课程')+'</div>';const meta=[];if(ev.time)meta.push('时间：'+esc(ev.time));if(ev.place)meta.push('地点：'+esc(ev.place));if(ev.teacher)meta.push('教师：'+esc(ev.teacher));if(ev.credit)meta.push('学分：'+esc(ev.credit));if(ev.nature)meta.push('性质：'+esc(ev.nature));if(ev.category)meta.push('类别：'+esc(ev.category));if(ev.course_id)meta.push('课程号：'+esc(ev.course_id));if(meta.length)h+='<div class="xk-d-meta">'+meta.join('<br>')+'</div>';h+='<div class="row"><button class="btn btn-red" onclick="dropXkCourse()">退选</button><button class="btn btn-out" onclick="xkClearDetail()">关闭</button></div>';d.innerHTML=h}
+function xkShowDetail(i){const ev=xkEvents[i];if(!ev){return}xkSel=i;const d=document.getElementById('xkCourseDetail');let h='<div class="xk-d-name">'+esc(ev.name||'未命名课程')+'</div>';const meta=[];if(ev.time)meta.push('时间：'+esc(ev.time));if(ev.place)meta.push('地点：'+esc(ev.place));if(ev.teacher)meta.push('教师：'+esc(ev.teacher));if(ev.credit)meta.push('学分：'+esc(ev.credit));if(ev.nature)meta.push('性质：'+esc(ev.nature));if(ev.category)meta.push('类别：'+esc(ev.category));if(ev.course_id)meta.push('课程号：'+esc(ev.course_id));if(meta.length)h+='<div class="xk-d-meta">'+meta.join('<br>')+'</div>';h+='<div class="row">'+(ev.do_id&&ev.course_id?'<button class="btn btn-red" onclick="dropXkCourse()">退选</button>':'')+'<button class="btn btn-out" onclick="xkClearDetail()">关闭</button></div>';d.innerHTML=h}
 function xkClearDetail(){
   xkSel=null;
   document.getElementById('xkCourseDetail').replaceChildren();

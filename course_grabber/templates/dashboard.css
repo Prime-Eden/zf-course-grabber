@@ -10,6 +10,19 @@
   --warn-soft:color-mix(in srgb,var(--warn) 10%,var(--surface));
   --info-soft:color-mix(in srgb,var(--info) 11%,var(--surface));
 }
+
+.dash-column>.panel>.panel-grip{margin-top:auto}
+.schedule-table td:has(.schedule-block + .schedule-block) .schedule-block{height:auto;margin-bottom:3px}
+#personalTerm{min-width:0;max-width:100%;height:32px;font-size:12px}
+#personalTerm[hidden],#workTour[hidden],#workTour button[hidden]{display:none}
+#workTour{position:fixed;z-index:150;width:min(332px,calc(100vw - 28px));max-height:calc(100dvh - 28px);overflow:auto;padding:16px 18px;border-radius:20px;border:1px solid var(--rim,var(--border));background:color-mix(in srgb,var(--surface) 95%,transparent);backdrop-filter:blur(18px);box-shadow:var(--lift,var(--shadow)),0 14px 52px #0a183b38}
+#workTour>div,#workTour footer{display:flex;gap:10px;align-items:center;font-size:12px;color:var(--text-2)}
+#workTour b{color:var(--brand)}
+#workTour>div button{background:none;border:none;color:var(--text-2);padding:3px 6px;min-height:28px}
+#workTour h2{font-size:17px;margin:6px 0}
+#workTour p{line-height:1.7;font-size:14px;color:var(--text-2);margin-bottom:14px}
+.tour-highlight{outline:3px solid var(--brand);outline-offset:2px;position:relative;z-index:3}
+
 :root[data-theme=dark]{
   color-scheme:dark;
   --violet:#c1a7ff;
