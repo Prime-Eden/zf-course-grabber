@@ -9,6 +9,7 @@
 | [auth.py](../course_grabber/auth.py) | 教务 HTTPS 直连登录、会话恢复、心跳及教务请求 |
 | [courses.py](../course_grabber/courses.py) | 选课上下文、教务请求、监控任务、选退课。指定班级缺失或满员时不改投其他班 |
 | [course_catalog.py](../course_grabber/course_catalog.py) | 解析课程、教学班及已选列表，提取周次、筛选和分组，无网络请求 |
+| [selection_context.py](../course_grabber/selection_context.py) | 解析入口板块、目标学期与阶段证据，收拢冲突和开放规则；无网络、锁或任务状态 |
 | [course_cache.py](../course_grabber/course_cache.py) | 按学年、学期和板块保存课程列表及导入导出 |
 | [course_groups.json](../course_grabber/course_groups.json) | 课程名与课程组的静态对照 |
 | [index.html](../course_grabber/templates/index.html) | 页面、分页、班级详情、任务和已选微型课表 |
