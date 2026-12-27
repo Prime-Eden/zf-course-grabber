@@ -46,6 +46,7 @@
   .week-tools [data-zoom]{display:block}
   .week-tools{gap:4px}
 }
+.week-changes{color:var(--brand);font-size:12px;background:var(--brand-soft);margin-bottom:6px}
 </style>
 <script>
 const heldSlots=new Set();
@@ -132,20 +133,71 @@ function updateSlots(){
   refreshConflicts();
   if(classPreview)previewClass(classPreview.time,classPreview.name);
 }
-function renderXkMini(){
+function explicitWeeks(raw){
+  const text=String(raw||'').trim();
+  const weeks=new Set();
+  let parsed=!!text;
+  for(const part of text.replace(/\s/g,'').split(/[,，、;；]/)){
+    const m=part.match(/^第?(\d{1,2})(?:[-~～至—–](\d{1,2}))?周?(?:[(（]?([单双])周?[)）]?)?$/);
+    if(!m||+m[1]<1||+(m[2]||m[1])<+m[1]){parsed=false;break}
+    for(let n=+m[1];n<=+(m[2]||m[1]);n++){
+      if(!m[3]||n%2===(m[3]==='单'?1:0))weeks.add(n);
+    }
+  }
+  return parsed?[...weeks].sort((a,b)=>a-b):[];
+}
+// 同一课程在常规时段恰好缺一周，且该周出现等长的另一时段，才从常规视图折叠。
+function weekExceptions(events){
+  const groups=new Map(),exceptions=new Set();
+  for(const course of events){
+    if(!course.course_id&&!course.name)continue;
+    const key=JSON.stringify([course.course_id||course.name,course.class_id||course.teacher||'']);
+    if(!groups.has(key))groups.set(key,new Map());
+    const slots=groups.get(key);
+    for(const t of course.times){
+      const weeks=explicitWeeks(t.weeks_str||course.weeks);
+      if(!weeks.length||t.period_start<1||t.period_end>12)continue;
+      const slot=[t.day,t.period_start,t.period_end].join('-');
+      if(!slots.has(slot))slots.set(slot,{weeks:new Set(),times:[],length:t.period_end-t.period_start+1});
+      const s=slots.get(slot);
+      weeks.forEach(n=>s.weeks.add(n));
+      s.times.push(t);
+    }
+  }
+  for(const slots of groups.values()){
+    for(const item of slots.values()){
+      if(item.weeks.size!==1||item.times.length!==1)continue;
+      const [week]=item.weeks;
+      for(const normal of slots.values()){
+        if(normal.length!==item.length||normal.weeks.size<4||normal.weeks.has(week))continue;
+        if(Math.max(...normal.weeks)-Math.min(...normal.weeks)===normal.weeks.size&&
+           normal.weeks.has(week-1)&&normal.weeks.has(week+1)){
+          exceptions.add(item.times[0]);
+          break;
+        }
+      }
+    }
+  }
+  return exceptions;
+}
+function renderXkMini(showChanges=false){
   if(!xkLoaded)return;
   const table=document.getElementById('xkMiniTable');
   const days=[...'一二三四五六日'];
   const cells=Array.from({length:7},()=>Array.from({length:12},()=>new Set()));
   const unscheduled=[];
+  const changes=weekExceptions(xkEvents);
   xkEvents.forEach((course,index)=>{
     if(!course.times.length||course.times.some(t=>t.period_start<1||t.period_end>12))unscheduled.push(index);
     for(const t of course.times){
+      if(!showChanges&&changes.has(t))continue;
       for(let p=Math.max(1,t.period_start);p<=Math.min(12,t.period_end);p++)cells[t.day-1][p-1].add(index);
     }
   });
   const tones=['brand','violet','warn','ok','info'];
   let html='<div class="week-tools">点空格预留 <b data-count role="status" aria-live="polite"></b><button data-clear>清空预留</button><button data-zoom aria-pressed="false">放大</button></div>';
+  if(changes.size)html+='<button class="week-changes" aria-pressed="'+showChanges+'">'+
+    (showChanges?'收起单次变动':'查看 '+changes.size+' 处单次变动')+' · 仍计入冲突检查</button>';
   html+='<div class="week-scroll" tabindex="0" role="region" aria-label="整学期课表，可横向滚动；点击课程查看完整信息"><div class="week-grid"><span>节</span>'+days.map(day=>'<span>周'+day+'</span>').join('');
   for(let p=1;p<=12;p++)html+='<span style="grid-area:'+(p+1)+'/1">'+p+'</span>';
   cells.forEach((day,d)=>{
@@ -161,7 +213,7 @@ function renderXkMini(){
       while(end<12&&day[end].size===ids.length&&ids.every(id=>day[end].has(id)))end++;
       html+='<div class="courses" style="'+place+'/span '+(end-i)+'">'+ids.map(id=>{
         const course=xkEvents[id];
-        const weeks=course.times.filter(t=>t.day===d+1&&t.period_start<=end&&t.period_end>i).map(t=>t.weeks_str).filter(Boolean);
+        const weeks=course.times.filter(t=>(showChanges||!changes.has(t))&&t.day===d+1&&t.period_start<=end&&t.period_end>i).map(t=>t.weeks_str).filter(Boolean);
         return '<button class="event" style="--tone:var(--'+tones[id%tones.length]+')" data-event="'+id+'" aria-pressed="'+(xkSel===id)+'" aria-label="'+esc(course.name+'，'+course.time+'，查看详情')+'" title="'+esc(course.name+' '+course.time)+'"><span class="event-name">'+esc(course.name)+'</span>'+
           (ids.length>1?'<span class="weeks">'+esc(weeks.join('、')||course.weeks||'周次待查')+'</span>':'')+
           (end-i>=2&&ids.length===1?'<small>'+esc(course.place)+'</small>':'')+'</button>';
@@ -172,10 +224,19 @@ function renderXkMini(){
   html+='</div></div><div class="week-note">显示整学期课程。预留仅在本页提示，不阻止选课。';
   if(unscheduled.length)html+=' 时间待核对：'+unscheduled.map(i=>'<button data-event="'+i+'">'+esc(xkEvents[i].name)+'</button>').join('');
   table.innerHTML=html+'</div>';
-  document.getElementById('weekStatus').textContent=xkEvents.length+' 门';
+  document.getElementById('weekStatus').textContent=xkEvents.length+(entryBlock?' 个时段':' 门');
   table.onclick=e=>{
     const button=e.target.closest('button');
     if(!button)return;
+    if(button.matches('.week-changes')){
+      const scroll=table.querySelector('.week-scroll');
+      const zoom=scroll.classList.contains('zoomed'),left=scroll.scrollLeft;
+      renderXkMini(!showChanges);
+      if(zoom)table.querySelector('[data-zoom]').click();
+      table.querySelector('.week-scroll').scrollLeft=left;
+      table.querySelector('.week-changes').focus({preventScroll:true});
+      return;
+    }
     if(button.hasAttribute('data-zoom')){
       const zoomed=table.querySelector('.week-scroll').classList.toggle('zoomed');
       button.setAttribute('aria-pressed',zoomed);

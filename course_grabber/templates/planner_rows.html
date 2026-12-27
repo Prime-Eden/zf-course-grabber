@@ -1,0 +1,236 @@
+  const el=id=>document.getElementById(id);
+  const dialog=el('planner'),file=el('catalogFile'),status=el('catalogStatus'),saved=el('savedTerms');
+  const query=el('catalogQuery'),block=el('catalogBlock'),only=el('onlyPicks'),list=el('catalogRows');
+  const direct=new URLSearchParams(location.search).get('offline')==='1';
+  const idOf=row=>JSON.stringify([row.block,row.course_id]);
+  let catalog=new Map(),picks=new Map(),started=false,loadId=0,term='';
+  const key=()=>'offline-course-picks-v1'+(term?'|'+term:'');
+  const label=t=>t&&t!=='legacy'?t.slice(0,4)+' 学年 · 第'+(t.endsWith('-3')?'一':'二')+'学期':'旧目录（学期待核对）';
+
+  function parseRows(data){
+    if(!Array.isArray(data?.rows)||data.total!==data.rows.length)throw Error('目录格式或总数不符');
+    const rows=new Map();
+    for(const row of data.rows){
+      const {course_id,name,block,block_name,course_codes='',classes=[],choices=[]}=row||{};
+      if(![course_id,name,block,block_name,course_codes].every(v=>typeof v==='string')||
+         !course_id.trim()||!name.trim()||!block.trim()||rows.has(idOf(row)))throw Error('课程字段不完整或 ID 重复');
+      if(!Array.isArray(classes)||classes.some(c=>typeof c?.jxb_id!=='string'||!c.jxb_id.trim()||typeof c.class_name!=='string')||
+         new Set(classes.map(c=>c.jxb_id)).size!==classes.length||
+         !Array.isArray(choices)||new Set(choices).size!==choices.length||
+         choices.some(id=>!classes.some(c=>c.jxb_id===id)))throw Error('文件中的教学班或顺序无效');
+      const group=typeof row.group==='string'?row.group:'';
+      const class_count=classes.length||(Number.isInteger(row.class_count)&&row.class_count>0?row.class_count:null);
+      rows.set(idOf(row),{course_id,name,block,block_name,course_codes,group,class_count,
+        classes:classes.map(({jxb_id,class_name})=>({jxb_id,class_name})),choices});
+    }
+    return rows;
+  }
+  const snapshot=()=>({kind:'picks',term,total:picks.size,rows:[...picks.values()]});
+  function save(){
+    try{
+      if(picks.size)localStorage.setItem(key(),JSON.stringify(snapshot()));
+      else localStorage.removeItem(key());
+      el('pickWarning').textContent='';
+    }catch{
+      el('pickWarning').textContent='本浏览器无法更新本地记录，请导出候选。';
+    }
+  }
+  function loadPicks(){
+    picks=new Map();
+    try{
+      const data=localStorage.getItem(key());
+      if(data)picks=parseRows(JSON.parse(data));
+    }catch{el('pickWarning').textContent='无法恢复本地候选，请检查浏览器存储。'}
+  }
+  const basket=el('pickList'),feedback=el('pickFeedback'),undo=el('undoPick');
+  let expanded='',results=[],previous=null;
+  const className=c=>c.class_name.trim()||c.jxb_id;
+  function describe(row,cid){
+    if(cid==null)return row.name;
+    const name=className(row.classes.find(c=>c.jxb_id===cid));
+    return name.includes(row.name)?name:row.name+' · '+name;
+  }
+  function classRows(row){
+    const pick=picks.get(idOf(row));
+    const choices=pick?.choices||[];
+    if(!row.classes.length)return '<p>此目录没有班级明细，换用含教学班的目录即可选班。</p>'+
+      '<button class="pick-choice" data-collect aria-pressed="'+!!pick+'"><span>先收藏课程，稍后选班</span><b>'+(pick?'取消收藏':'收藏课程')+'</b></button>';
+    const missing=choices.some(cid=>!row.classes.some(c=>c.jxb_id===cid));
+    if(missing)return '<p>清单中的班级与当前目录不一致。请先从清单移除该课程，再重新选班。</p>';
+    return row.classes.map((c,i)=>{
+      const rank=choices.indexOf(c.jxb_id)+1;
+      return '<button class="pick-choice" data-class="'+i+'" aria-pressed="'+!!rank+'"><span>'+esc(className(c))+
+        '</span><b>'+(rank?'✓ 优先 '+rank:choices.length?'加为备选':'选这个班')+'</b></button>';
+    }).join('');
+  }
+  function courseHeader(row,open){
+    const pick=picks.get(idOf(row));
+    const action=pick?(pick.choices.length?'已加 '+pick.choices.length+' 班':'已收藏'):row.classes.length?'选班':'查看';
+    return '<button class="pick-expand" aria-expanded="'+open+'"><span><strong>'+esc(row.name)+'</strong><small>'+
+      esc([row.course_codes||row.course_id,row.block_name,row.group,row.class_count?row.class_count+' 个班':''].filter(Boolean).join(' · '))+
+      '</small></span><b>'+action+(open?'  ▴':'  ▾')+'</b></button>';
+  }
+  function render(reset=false){
+    const rows=[...(only.checked?picks:catalog).values()];
+    if(reset){
+      block.replaceChildren(new Option('全部板块',''));
+      for(const [id,name] of new Map(rows.map(x=>[x.block,x.block_name])))block.add(new Option(name||id,id));
+      query.value='';
+      expanded='';
+      list.scrollTop=0;
+    }
+    const kw=query.value.trim().toLowerCase();
+    results=rows.filter(x=>(!block.value||block.value===x.block)&&
+      [x.name,x.course_codes,x.course_id,x.group].some(s=>s.toLowerCase().includes(kw)));
+    list.innerHTML=results.map((x,i)=>{
+      const open=idOf(x)===expanded;
+      return '<article class="pick-course" data-course="'+i+'">'+courseHeader(x,open)+
+        (open?'<div class="pick-classes">'+classRows(x)+'</div>':'')+'</article>';
+    }).join('');
+    if(!results.length)list.textContent=rows.length?'没有匹配课程，试试其他关键词或板块。':only.checked?'暂未添加，取消「仅看清单」可浏览课程。':'请选择本地课程目录文件。';
+    renderBasket();
+  }
+  function renderBasket(){
+    const rows=[...picks.values()];
+    basket.innerHTML=rows.map((x,i)=>{
+      const classes=x.choices.map((cid,j)=>{
+        const c=x.classes.find(c=>c.jxb_id===cid);
+        return '<li><span>'+esc(className(c))+'</span><div>'+
+          (j?'<button data-first="'+j+'">设为首选</button>':'')+
+          '<button data-unpick="'+j+'" aria-label="移除 '+esc(className(c))+'">移除</button></div></li>';
+      }).join('');
+      return '<article class="pick-entry" data-entry="'+i+'"><strong>'+esc(x.name)+'</strong>'+
+        '<button class="pick-remove" aria-label="移除课程 '+esc(x.name)+'">移除整门</button>'+
+        (classes?'<ol>'+classes+'</ol>':'<small>已收藏 · 待选班</small>')+
+        ((catalog.get(idOf(x))||x).classes.length?'<button class="pick-edit">调整班级</button>':'')+'</article>';
+    }).join('');
+    if(!rows.length)basket.textContent='点击课程展开班级，选好后会出现在这里。';
+    const count=rows.reduce((n,x)=>n+x.choices.length,0);
+    el('basketCount').textContent=rows.length+' 门 · '+count+' 个班';
+    el('pickCount').textContent='显示 '+results.length+' 门课程';
+    el('clearPicks').disabled=el('exportPicks').disabled=el('planPicks').disabled=!rows.length;
+    if(el('homePicks'))el('homePicks').textContent=rows.length?'我的清单 · '+rows.length+' 门 · '+count+' 个班':'无需登录，先挑选感兴趣的课程';
+  }
+  function commitPick(message,row){
+    save();
+    undo.hidden=!previous;
+    feedback.textContent=message+(el('pickWarning').textContent?' · 仅本次有效':' · 已保存到本机');
+    if(!picks.size&&only.checked){only.checked=false;block.value='';row=null}
+    if(row&&!only.checked){
+      const i=results.findIndex(x=>idOf(x)===idOf(row));
+      if(i!==-1){
+        const open=expanded===idOf(row);
+        list.children[i].innerHTML=courseHeader(results[i],open)+(open?'<div class="pick-classes">'+classRows(results[i])+'</div>':'');
+      }
+      renderBasket();
+    }else render();
+  }
+  function change(row,cid){
+    const id=idOf(row),pick=picks.get(id);
+    const choices=pick?.choices||[];
+    const remove=cid==null?!!pick:choices.includes(cid);
+    const next=cid==null?[]:remove?choices.filter(v=>v!==cid):[...choices,cid];
+    const name=describe(row,cid);
+    previous=new Map(picks);
+    if(remove&&!next.length)picks.delete(id);
+    else picks.set(id,{...row,choices:next});
+    commitPick((remove?'已移除 ':cid==null?'已收藏 ':'已加入 ')+name,row);
+    const item=[...picks.keys()].indexOf(id);
+    if(item>=0)basket.scrollTop=basket.children[item].offsetTop-basket.firstElementChild.offsetTop;
+  }
+  list.onclick=e=>{
+    const button=e.target.closest('button');
+    if(!button)return;
+    const article=button.closest('[data-course]'),i=Number(article.dataset.course);
+    const row=results[i],id=idOf(row);
+    if(button.matches('.pick-expand')){
+      const old=list.querySelector('[aria-expanded=true]');
+      if(old){
+        const parent=old.closest('article');
+        parent.innerHTML=courseHeader(results[parent.dataset.course],false);
+      }
+      expanded=expanded===id?'':id;
+      if(expanded)article.innerHTML=courseHeader(row,true)+'<div class="pick-classes">'+classRows(row)+'</div>';
+      article.firstElementChild.focus({preventScroll:true});
+      const area=list.getBoundingClientRect(),rect=article.getBoundingClientRect();
+      if(rect.top<area.top||rect.height>area.height)list.scrollTop+=rect.top-area.top-4;
+      else if(rect.bottom>area.bottom)list.scrollTop+=rect.bottom-area.bottom+4;
+      return;
+    }
+    const index=button.dataset.class;
+    change(row,index==null?null:row.classes[index].jxb_id);
+    const current=results.findIndex(x=>idOf(x)===id);
+    const selector=index==null?'[data-collect]':'[data-class="'+index+'"]';
+    list.children[current]?.querySelector(selector)?.focus({preventScroll:true});
+  };
+  basket.onclick=e=>{
+    const button=e.target.closest('button');
+    if(!button)return;
+    const pick=[...picks.values()][button.closest('[data-entry]').dataset.entry];
+    if(button.matches('.pick-edit')){
+      only.checked=!catalog.has(idOf(pick));
+      render(true);
+      expanded=idOf(pick);
+      render();
+      const target=list.querySelector('[aria-expanded=true]');
+      target.focus({preventScroll:true});
+      target.scrollIntoView({block:'center'});
+    }else if(button.hasAttribute('data-first')){
+      const cid=pick.choices[button.dataset.first];
+      previous=new Map(picks);
+      picks.set(idOf(pick),{...pick,choices:[cid,...pick.choices.filter(v=>v!==cid)]});
+      commitPick('已设为首选 '+describe(pick,cid),pick);
+    }else change(pick,pick.choices[button.dataset.unpick]);
+  };
+  undo.onclick=()=>{
+    if(!previous)return;
+    picks=previous;previous=null;
+    commitPick('已撤销上一步');
+  };
+  function download(data,name){
+    const a=document.createElement('a');
+    a.href=URL.createObjectURL(new Blob([JSON.stringify(data)],{type:'application/json'}));
+    a.download=name+'.json';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1000);
+  }
+  async function load(source,which=''){
+    const id=++loadId;
+    status.textContent='正在读取目录…';
+    try{
+      let data;
+      if(source)data=JSON.parse(await source.text());
+      else{
+        const r=await fetch('/api/local-catalog'+(which?'?term='+encodeURIComponent(which):''),{credentials:'omit',redirect:'error'});
+        data=await r.json();
+        if(!r.ok)throw Error(data.error||'目录读取失败');
+      }
+      if(id!==loadId)return;
+      if(data.term&&!/^\d{4}-(3|12)$/.test(data.term))throw Error('目录学期无效');
+      const rows=parseRows(data);
+      const importing=source&&data.kind==='picks';
+      if(importing&&!confirm('将文件中的 '+rows.size+' 门候选合并至本浏览器的'+label(data.term)+'草稿？同一门课采用文件班序，不会启动监控。')){
+        status.textContent='已取消导入';return;
+      }
+      const changed=term!==(data.term||'');
+      term=data.term||'';
+      previous=null;undo.hidden=true;feedback.textContent='点击班级加入清单，再点一次即可取消。';el('pickWarning').textContent='';
+      loadPicks();
+      if(importing){
+        for(const [k,pick] of rows)picks.set(k,pick);
+        save();
+      }
+      if(!importing||changed||!catalog.size)catalog=rows;
+      if(!source){
+        saved.replaceChildren(...(data.available||[]).map(t=>new Option(label(t),t)));
+        saved.value=data.current;
+      }else saved.selectedIndex=-1;
+      saved.classList.toggle('hidden',saved.options.length<(source?1:2));
+      status.textContent=(saved.classList.contains('hidden')?label(term)+' · ':'')+(importing?'已导入 '+rows.size+' 门候选':'已载入 '+catalog.size+' 门课程');
+      only.checked=importing;
+      render(true);
+    }catch(e){
+      if(id!==loadId)return;
+      status.textContent=e instanceof SyntaxError?'文件不是有效的 JSON':e.message;
+      if(!catalog.size){loadPicks();only.checked=picks.size>0;render(true)}
+      else saved.value=term||'legacy';
+    }
+  }
