@@ -75,7 +75,7 @@ class ScheduleRecommendationTests(unittest.TestCase):
         self.assertEqual([c['course_id'] for c in result['recommendations'][0]['choices']], ['B', 'A'])
 
     def test_missing_or_unclear_time_never_claims_verified(self):
-        for value in ('', '星期一第3-4节', '星期一第3-4节{待定}', '未知时间',
+        for value in (None, '', '星期一第3-4节', '星期一第3-4节{待定}', '未知时间',
                       '星期一第3-4节{1-16周}<br/>时间待定'):
             with self.subTest(time=value):
                 result = recommend_schedule({'choices': [choice('A', course('A', cls('A1', value)))]})
@@ -92,6 +92,9 @@ class ScheduleRecommendationTests(unittest.TestCase):
             cls('unknown', ''), cls('known'), preferred=['unknown']))]})
         self.assertEqual(result['status'], 'feasible')
         self.assertEqual(result['recommendations'][0]['choices'][0]['jxb_id'], 'known')
+        result = recommend_schedule({'choices': [choice('A', course('A',
+            cls('A1', '周一第3-4节', [1, 3, 5])))]})
+        self.assertEqual(result['status'], 'feasible')
 
     def test_multiple_meetings_and_separate_weeks_are_checked(self):
         result = recommend_schedule({'choices': [choice('A', course('A', cls('A1',

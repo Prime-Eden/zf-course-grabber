@@ -28,6 +28,9 @@ def _list(value, maximum, label):
 
 
 def _week_set(text):
+    if isinstance(text, list):
+        return (set(text) if text and len(text) <= 53
+                and all(type(w) is int and 1 <= w <= 53 for w in text) else None)
     if not isinstance(text, str) or not text.strip():
         return None
     value = re.sub(r'\s+', '', text).replace('（', '(').replace('）', ')')
@@ -51,19 +54,17 @@ def _week_set(text):
 
 def _meetings(item):
     if not item.get('time') and 'day' in item:
-        day = re.sub(r'^(?:星期|周)', '', _text(item.get('day', ''), 16))
+        day = re.sub(r'^(?:星期|周)', '', _text(item.get('day') or '', 16))
         first, last = item.get('period_start'), item.get('period_end')
         if (day not in _DAYS or type(first) is not int or type(last) is not int
                 or not 1 <= first <= last <= 16):
             return [], True
-        values = item.get('weeks')
-        scope = (set(values) if isinstance(values, list) and values
-                 and len(values) <= 53
-                 and all(type(w) is int and 1 <= w <= 53 for w in values)
-                 else _week_set(item.get('weeks_str', '')))
+        scope = _week_set(item.get('weeks')) or _week_set(item.get('weeks_str', ''))
         return [(_DAYS[day], set(range(first, last + 1)), scope)], scope is None
-    time = _text(item.get('time', ''), 2048)
-    weeks = _text(item.get('weeks', ''), 512)
+    time = _text(item.get('time') or '', 2048)
+    weeks = item.get('weeks')
+    if isinstance(weeks, str):
+        weeks = _text(weeks, 512)
     text = re.sub(r'<br\s*/?>', ';', time, flags=re.I)
     matches = list(_TIME.finditer(text))
     if not matches:
