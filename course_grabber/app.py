@@ -1,6 +1,7 @@
 from flask import Flask, render_template, request, jsonify, session as fs
 from auth import JW_Session, ScheduleError, QueryError
 from academic_queries import query_academic
+from schedule_recommendation import recommend_schedule, RecommendationError
 from time import perf_counter
 from courses import CourseManager, MONITOR_MIN_INTERVAL
 from browser_selection import BrowserSelection
@@ -632,6 +633,19 @@ def api_status():
             'message': cm.selection_message,
         },
     })
+
+@app.route('/api/schedule/recommend', methods=['POST'])
+def api_schedule_recommend():
+    started = perf_counter()
+    try:
+        if request.content_length is not None and request.content_length > 262144:
+            raise RecommendationError('课程数据过大，请缩小推荐范围')
+        result = dict(ok=True, **recommend_schedule(request.get_json(silent=True)))
+    except RecommendationError as error:
+        result = dict(ok=False, error=str(error), error_kind='invalid_request')
+    result['elapsed_ms'] = round((perf_counter() - started) * 1000, 3)
+    return jsonify(result)
+
 
 @app.route('/api/schedule', methods=['POST'])
 def api_schedule():
