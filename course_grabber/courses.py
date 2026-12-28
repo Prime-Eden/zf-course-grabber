@@ -267,6 +267,7 @@ class GrabTask:
     kklxdm: str = ""
     group_id: str = ""
     group_limit: int = 0
+    prepared: bool = False
 
     def add_log(self, msg):
         ts = time.strftime("%H:%M:%S")
@@ -277,6 +278,7 @@ class GrabTask:
     def to_dict(self):
         return {
             "task_id": self.task_id,
+            "prepared": self.prepared,
             "course_id": self.course.course_id,
             "course_name": self.course.name,
             "target_jxb_id": self.target_jxb_id,
@@ -551,7 +553,8 @@ class CourseManager(CourseDirectory):
             context['class_flags'] = previous['class_flags']
             context['block_fields'] = previous['block_fields'].copy()
         if term and term != (self.xnm, self.xqm):
-            self.stop_monitoring()
+            if term != self._prepared_term():
+                self.stop_monitoring()
             self.xnm, self.xqm = term
         self._selection_context = context
         self._invalidate_runs(context)
@@ -716,6 +719,8 @@ class CourseManager(CourseDirectory):
             if course_id in plan:
                 return False, "该课程已在监控中"
             term = task_xnm, task_xqm
+            if _plan is None and self._prepared_term() not in (None, term):
+                return False, '请先核对预备计划的学期'
             previous = self._writes.get((*term, course_id))
             if previous and (previous.get('group_id', ''), previous.get('group_limit', 0)) != (group_id, group_limit):
                 return False, '已有选课记录，不能修改分组或上限'
@@ -748,6 +753,40 @@ class CourseManager(CourseDirectory):
         return (isinstance(choices, list) and bool(choices)
                 and all(isinstance(i, str) and i and i.strip() == i for i in choices)
                 and len(set(choices)) == len(choices))
+
+    def _prepared_term(self):
+        if any(t.prepared for t in self.tasks.values()):
+            terms = {(t.xnm, t.xqm) for t in self.tasks.values()}
+            if len(terms) == 1:
+                return next(iter(terms))
+        return None
+
+    def prepare_plan(self, term, items, displayed):
+        """Append explicit class choices locally without changing live selection authority."""
+        with self._task_lock:
+            if self.status == 'running' or displayed != [t.task_id for t in self.tasks.values()]:
+                return False, '计划已变化或正在监控，请刷新后核对'
+            if not term or not items or any((t.xnm, t.xqm) != term for t in self.tasks.values()):
+                return False, '请确认目录学期与现有计划一致，并至少选择一个班'
+            context = self._selection_context
+            if context and context['term'] and context['term'] != term:
+                return False, '目录学期与教务目标学期不一致，请切换目录'
+            plan = self.tasks.copy()
+            for item in items:
+                if not item['kklxdm'] or not (item.get('choices') or item['target_jxb_id']):
+                    return False, '预备计划需要明确板块和教学班'
+                if item['course_id'] in plan:
+                    return False, '课程已在计划中，请先核对已有任务'
+                ok, message = self.add_course(**item, xnm=term[0], xqm=term[1], _plan=plan)
+                if not ok:
+                    return False, message
+                task = plan[item['course_id']]
+                task.prepared = True
+                task.last_message = '预备计划已保存，尚未启动'
+            self.tasks = plan
+            self._start_generation += 1
+            self._phase_prompt = None
+            return True, f'已加入 {len(items)} 门预备计划，尚未启动'
 
     def restore_plan(self, context, items):
         # 只重建待启动任务。计划不触碰风险授权、选退记录和网络。
@@ -838,13 +877,25 @@ class CourseManager(CourseDirectory):
         return (context['phase'] == run.phase and
                 run.active_round in (None, self._round(context)))
 
+    def _waiting_closed(self, context):
+        # A closed entry can omit both the term and the round. It never authorizes a write.
+        if not context or not context['closed'] or context['generation'] != self._selection_generation:
+            return False
+        target = self._prepared_term()
+        return target is not None and (context['term'] == target or (
+            context['term'] is None and not {'xkxnm', 'xkxqm'}.intersection(context['fields'])))
+
     def _invalidate_runs(self, context):
         self._phase_prompt = None
         for cid, run in self._stop_events.items():
             if (not isinstance(run, MonitorRun) or run.is_set()
                     or self.tasks[cid].status != TaskStatus.RUNNING):
                 continue
+            if (self._waiting_closed(context) and run.active_round is None and self.risk_accepted
+                    and run.user == getattr(self.session, 'username', None)):
+                continue
             if (not context or not context['term'] or context['phase_error']
+                    or context['term'] != (self.tasks[cid].xnm, self.tasks[cid].xqm)
                     or not self.risk_accepted or run.user != getattr(self.session, 'username', None)
                     or (run.active_round and not self._eligible(cid, run, context))
                     or (context['open'] and not context['phase'] and run.confirmation is None)):
@@ -861,8 +912,9 @@ class CourseManager(CourseDirectory):
         with self._task_lock:
             if not self.tasks:
                 return False, "没有可监控的任务"
+            target = self._prepared_term() or (self.xnm, self.xqm)
             if displayed is not None and displayed != (
-                self.xnm, self.xqm, [task.task_id for task in self.tasks.values()]
+                *target, [task.task_id for task in self.tasks.values()]
             ):
                 return False, '学期或计划已变化，请刷新后重新核对'
             self._start_generation += 1
@@ -888,7 +940,8 @@ class CourseManager(CourseDirectory):
             context = self._selection_context
             if (generation != self._start_generation or user != getattr(self.session, 'username', None)
                     or not self.risk_accepted or tuple(self.tasks.items()) != tasks
-                    or not self._context_current(context) or context['phase_error']
+                    or (not self._waiting_closed(context) and (
+                        not self._context_current(context) or context['phase_error'] or context['term'] != target))
                     or not 0 <= self._now() - context['started'] < SELECTION_REFRESH_INTERVAL):
                 return False, '启动已取消或入口证据不足，请刷新并核对学期'
             if context['open'] and not context['phase']:
@@ -927,7 +980,8 @@ class CourseManager(CourseDirectory):
             thread = self._threads.get(course_id)
             if not task or (task.status == TaskStatus.RUNNING and thread and thread.is_alive()):
                 return
-            if self._selection_key(task.xnm, task.xqm, '')[:2] != (self.xnm, self.xqm):
+            if (not self._waiting_closed(self._selection_context)
+                    and self._selection_key(task.xnm, task.xqm, '')[:2] != (self.xnm, self.xqm)):
                 task.last_message = '任务保留原学期，不能在当前目标学期启动'
                 return
             # 同一任务重启时复用 GrabTask，每轮独立的停止事件也标识该轮线程。
@@ -940,6 +994,7 @@ class CourseManager(CourseDirectory):
             self._stop_events[course_id] = ev
             if self._eligible(course_id, ev, self._selection_context):
                 ev.active_round = self._round(self._selection_context)
+            task.last_message = '开始监控' if ev.active_round else f'等待第{ev.phase}阶段开放'
             task.status = TaskStatus.RUNNING
             self.status = "running"
             task.add_log("开始监控")
@@ -1053,6 +1108,8 @@ class CourseManager(CourseDirectory):
         context = self._selection_context
         if monitor and self.selection_state == 'refreshing':
             return {**cancelled, 'context_changed': True}
+        if monitor and context and context['closed']:
+            return {'grabbed': False, 'summary': f'等待第{stop_event.phase}阶段开放'}
         if (not self._context_current(context, write=True) or
                 (task is not None and self._selection_key(task.xnm, task.xqm, '')[:2] != context['term'])):
             return {'grabbed': False, 'summary': '当前学期或轮次尚未确认，等待刷新'}
@@ -1621,11 +1678,19 @@ class CourseManager(CourseDirectory):
                       for record in self._writes.values()]
             writes.extend(dict(record, operation='drop', message='退课未决或未知，禁止重选和重复退课，请人工复核')
                           for record in self._drops.values())
+            tasks = []
+            for cid, task in self.tasks.items():
+                row = task.to_dict()
+                run = self._stop_events.get(cid)
+                if (task.status == TaskStatus.RUNNING and isinstance(run, MonitorRun)
+                        and not run.is_set() and run.active_round is None):
+                    row['waiting_phase'] = run.phase
+                tasks.append(row)
             return {
                 "writes": writes,
                 "term": self._term_info(),
                 "status": self.status,
-                "tasks": [t.to_dict() for t in self.tasks.values()],
+                "tasks": tasks,
                 "categories": self._categories,
                 "initialized": self._initialized,
             }

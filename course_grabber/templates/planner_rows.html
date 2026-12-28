@@ -173,7 +173,7 @@
     if(!rows.length)basket.textContent='点击课程展开班级，选好后会出现在这里。';
     const count=rows.reduce((n,x)=>n+x.choices.length,0);
     el('basketCount').textContent=rows.length+' 门 · '+count+' 个班';
-    el('clearPicks').disabled=el('exportPicks').disabled=el('planPicks').disabled=!rows.length;
+    el('clearPicks').disabled=el('exportPicks').disabled=el('planPicks').disabled=el('verifyPicks').disabled=!rows.length;
     if(el('homePicks'))el('homePicks').textContent=rows.length?'我的清单 · '+rows.length+' 门 · '+count+' 个班':'无需登录，先挑选感兴趣的课程';
   }
   function commitPick(message,row,reset=false){
@@ -284,7 +284,10 @@
       previous=null;undo.hidden=true;el('pickWarning').textContent='';
       if(changed||!catalog.size)picks=readPicks(term);
       legacy=term?readPicks(''):new Map();
-      if(!importing||changed||!catalog.size)catalog=rows;
+      if(!importing||changed||!catalog.size){
+        catalog=rows;
+        el('exportCatalog').disabled=!!importing;
+      }
       if(!source){
         saved.replaceChildren(...(data.available||[]).map(t=>new Option(label(t),t)));
         saved.value=data.current;

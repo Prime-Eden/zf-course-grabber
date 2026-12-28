@@ -146,6 +146,74 @@ class MonitorPlanTests(unittest.TestCase):
     def poll(self):
         return self.m._check_course('C', self.m._stop_events['C'])
 
+    def closed_entry(self):
+        with patch.object(self.m, '_xk_req', return_value=(True, courses.NODATA_MESSAGE, '')):
+            self.m._init_selection(force=True)
+
+    def prepare_closed(self):
+        self.m.remove_course('C')
+        self.m.xnm = self.m.xqm = ''
+        self.closed_entry()
+        self.m.risk_accepted = False
+        self.session.logged_in = True
+        sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'course_grabber'))
+        self.addCleanup(sys.path.pop, 0)
+        with patch('builtins.open', mock_open(read_data='offline-test-key')):
+            import app
+        client = app.app.test_client()
+        with patch.object(app, '_cm', return_value=(self.session, self.m)):
+            owner = client.get('/api/tasks').get_json()['owner']
+            item = dict(course_id='C', mode='ordered', kklxdm='10', choices=['B', 'A'])
+            plan = dict(owner=owner, xnm='2026', xqm='3', task_ids=[], items=[item])
+            def prepare(**updates):
+                return client.post('/api/tasks/prepare', json={**plan, **updates}).get_json()['ok']
+            self.assertFalse(prepare(owner='other'))
+            self.assertFalse(prepare(items=[item, dict(course_id='D', mode='any', kklxdm='10')]))
+            self.assertFalse(self.m.tasks)
+            self.assertTrue(prepare())
+            self.assertFalse(prepare())
+            self.assertTrue(client.get('/api/tasks').get_json()['tasks'][0]['prepared'])
+        self.assertFalse(self.m._threads)
+        self.assertFalse(self.start())
+        self.m.risk_accepted = True
+        with patch.object(self.m, '_xk_req', return_value=(True, courses.NODATA_MESSAGE, '')):
+            ok, msg = self.m.start_monitoring('2', displayed=('2026', '3', [self.m.tasks['C'].task_id]))
+            self.assertTrue(ok, msg)
+        self.closed_entry()
+        self.assertEqual(self.m.get_status()['tasks'][0]['waiting_phase'], '2')
+        self.poll()
+        self.m._fetch_class_list.assert_not_called()
+        self.session._req.assert_not_called()
+
+    def test_prepare_appends_without_replacing_existing_task(self):
+        before = self.m.tasks['C']
+        item = dict(course_id='D', kklxdm='10', target_jxb_id='J')
+        self.assertFalse(self.m.prepare_plan(('2026', '3'), [item], [999])[0])
+        self.assertTrue(self.m.prepare_plan(('2026', '3'), [item], [before.task_id])[0])
+        self.assertIs(self.m.tasks['C'], before)
+        self.assertEqual(self.m.tasks['D'].target_jxb_id, 'J')
+        self.assertFalse(self.m._threads)
+
+    def test_prepared_waits_for_matching_opening(self):
+        self.prepare_closed()
+        self.refresh('第二阶段', '2')
+        self.assertTrue(self.poll()['grabbed'])
+        self.assertEqual(self.session._req.call_args.kwargs['data']['jxb_ids'], 'B')
+
+    def test_prepared_stop_cancels_wait(self):
+        self.prepare_closed()
+        self.m.stop_monitoring()
+        self.refresh('第二阶段', '2')
+        self.assertFalse(self.poll()['grabbed'])
+        self.session._req.assert_not_called()
+
+    def test_prepared_wrong_semester_cancels_wait(self):
+        self.prepare_closed()
+        with patch.object(self.m, '_xk_req', return_value=(True, inputs(xkxnm='2026', xkxqm='12', iskxk='0'), '')):
+            self.m._init_selection(force=True)
+        self.assertTrue(self.m._stop_events['C'].is_set())
+        self.session._req.assert_not_called()
+
     def test_wait_then_choose_in_user_order(self):
         self.assertTrue(self.start())
         self.poll()

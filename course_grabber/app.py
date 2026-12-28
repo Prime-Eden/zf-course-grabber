@@ -482,6 +482,23 @@ def _plan_item(data):
     raise ValueError('请指定单班、按顺序勾选备选班，或明确选择不限班')
 
 
+@app.route('/api/tasks/prepare', methods=['POST'])
+def api_prepare_plan():
+    jw, cm = _cm()
+    d = request.get_json(silent=True)
+    if not cm or not jw.logged_in or not isinstance(d, dict) or not d.get('owner') or d['owner'] != _plan_owner(cm):
+        return jsonify(ok=False, message='请登录并核对当前账号')
+    term = cm._evidence_term({'xkxnm': d.get('xnm'), 'xkxqm': d.get('xqm')})
+    if not term or not isinstance(d.get('items'), list):
+        return jsonify(ok=False, message='请选择带学期的课程目录')
+    try:
+        items = [_plan_item(item) for item in d['items']]
+        ok, message = cm.prepare_plan(term, items, d.get('task_ids'))
+    except ValueError as exc:
+        return jsonify(ok=False, message=str(exc))
+    return jsonify(ok=ok, message=message)
+
+
 @app.route('/api/tasks/restore', methods=['POST'])
 def api_restore_plan():
     _, cm = _cm()

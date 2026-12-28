@@ -50,6 +50,11 @@
 #planner #pickFeedback{margin:0;min-height:20px;font-size:13px;line-height:1.6;color:var(--brand);overflow-wrap:anywhere}
 #planner #pickFeedback:empty{min-height:0}
 #planner #pickCount{font-size:12px;color:var(--text-2)}
+#planner #pickAdvanced{position:relative}
+#planner #pickAdvanced summary{cursor:pointer;padding:9px;color:var(--text-2)}
+#planner #pickAdvanced>div{position:absolute;bottom:100%;right:0;z-index:2;display:grid;gap:6px;width:222px;padding:12px;background:var(--surface);border:1px solid var(--border);border-radius:12px;box-shadow:var(--shadow)}
+#planner #pickAdvanced small{color:var(--text-2);line-height:1.5}
+@media(max-width:600px){ #planner #pickAdvanced>div{right:auto;left:0} }
 #planner #pickWarning{font-size:13px;line-height:1.6;color:var(--warn)}
 #planner[open]:not(:modal) .pick-layout{grid-template-columns:minmax(0,1fr);gap:16px}
 #planner[open]:not(:modal) .pick-basket{padding:14px 0 0;border-left:0;border-top:1px solid var(--border)}
