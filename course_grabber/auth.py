@@ -630,10 +630,15 @@ class JW_Session:
                     page.select_option('#xnm', year, force=True)
                     failure = '未能选中该学期，请切换学期或核对教务官网可查的学期。'
                     page.select_option('#xqm', term, force=True)
-                    failure = '个人课表页面未能完成初始化，请在教务官网查看课表。'
-                    page.evaluate('$("#xnm").trigger("chosen:updated");$("#xqm").trigger("chosen:updated")')
+                    failure = '课表页未能更新学年和学期，请在教务官网查看课表。[KB01]'
+                    page.evaluate('''() => {
+                        window.jQuery("#xnm").trigger("chosen:updated");
+                        window.jQuery("#xqm").trigger("chosen:updated");
+                    }''')
+                    failure = '等待课表页完成初始化失败，请在教务官网查看课表。[KB02]'
                     page.wait_for_function('() => window.jQuery && jQuery.active === 0')
                     # Remove the previous grid so a failed refresh cannot look successful.
+                    failure = '未能清除旧课表，已停止查询以免显示错误学期。[KB03]'
                     page.locator('table').evaluate_all(
                         '(tables) => tables.filter(t => t.innerText.includes("星期一") && t.innerText.includes("星期日"))'
                         '.forEach(t => t.remove())')
