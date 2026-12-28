@@ -4,7 +4,7 @@
   const direct=new URLSearchParams(location.search).get('offline')==='1';
   const idOf=row=>JSON.stringify([row.block,row.course_id]);
   let catalog=new Map(),picks=new Map(),started=false,loadId=0,term='';
-  const key=()=>'offline-course-picks-v1'+(term?'|'+term:'');
+  const key=(t=term)=>'offline-course-picks-v1'+(t?'|'+t:'');
   const label=t=>t&&t!=='legacy'?t.slice(0,4)+' 学年 · 第'+(t.endsWith('-3')?'一':'二')+'学期':'旧目录（学期待核对）';
 
   function parseRows(data){
@@ -35,13 +35,33 @@
       el('pickWarning').textContent='本浏览器无法更新本地记录，请导出候选。';
     }
   }
-  function loadPicks(){
-    picks=new Map();
+  function readPicks(t){
     try{
-      const data=localStorage.getItem(key());
-      if(data)picks=parseRows(JSON.parse(data));
+      const data=localStorage.getItem(key(t));
+      if(data)return parseRows(JSON.parse(data));
     }catch{el('pickWarning').textContent='无法恢复本地候选，请检查浏览器存储。'}
+    return new Map();
   }
+  const copyLegacy=el('copyLegacy');
+  let legacy=new Map();
+  function missingFavorites(){
+    const matches=[];
+    for(const [id,old] of legacy){
+      const row=catalog.get(id);
+      if(!picks.has(id)&&!old.choices.length&&row?.classes.length&&row.name===old.name)
+        matches.push([id,{...row,choices:[]}]);
+    }
+    return matches;
+  }
+  copyLegacy.onclick=()=>{
+    const matches=missingFavorites();
+    if(!matches.length||!confirm('把 '+matches.length+' 门旧收藏复制到'+label(term)+'？原清单保留，已有选班不变。'))return;
+    previous=new Map(picks);
+    for(const [id,row] of matches)picks.set(id,row);
+    only.checked=true;
+    render(true);
+    commitPick('已带入 '+matches.length+' 门收藏，点课程选班');
+  };
   const basket=el('pickList'),feedback=el('pickFeedback'),undo=el('undoPick');
   let expanded='',results=[],previous=null;
   const className=c=>c.class_name.trim()||c.jxb_id;
@@ -95,6 +115,9 @@
     renderBasket();
   }
   function renderBasket(){
+    const missing=missingFavorites().length;
+    copyLegacy.hidden=!missing;
+    copyLegacy.textContent='带入旧收藏（'+missing+' 门）';
     const rows=[...picks.values()];
     basket.innerHTML=rows.map((x,i)=>{
       const classes=x.choices.map((cid,j)=>{
@@ -217,7 +240,8 @@
       const changed=term!==(data.term||'');
       term=data.term||'';
       previous=null;undo.hidden=true;el('pickWarning').textContent='';
-      loadPicks();
+      picks=readPicks(term);
+      legacy=term?readPicks(''):new Map();
       if(importing){
         for(const [k,pick] of rows)picks.set(k,pick);
         save();
@@ -226,17 +250,26 @@
       if(!source){
         saved.replaceChildren(...(data.available||[]).map(t=>new Option(label(t),t)));
         saved.value=data.current;
-      }else saved.selectedIndex=-1;
-      saved.classList.toggle('hidden',saved.options.length<(source?1:2));
+      }else{
+        saved.querySelector('option[value=""]')?.remove();
+        const current=new Option('本地文件 · '+label(term),'',true,true);
+        current.disabled=true;
+        saved.prepend(current);
+        saved.value='';
+      }
+      saved.classList.toggle('hidden',saved.options.length<2);
       const hasClasses=[...catalog.values()].some(row=>row.classes.length);
-      feedback.textContent=hasClasses?'点课程展开班级，选班后自动加入清单。':'这份目录只能收藏课程。选课开放后，登录并在课程库点「保存课程到本地」即可更新目录。';
+      const hasSavedTerm=[...saved.options].some(o=>o.value&&o.value!=='legacy');
+      feedback.textContent=hasClasses?'点课程展开班级，选班后自动加入清单。':hasSavedTerm?
+        '此文件只能收藏。请从左上角切换到已保存的学期目录，再点课程选班。':
+        '此文件只能收藏。请打开含班级的 courses-学年-学期.json 文件。';
       status.textContent=(saved.classList.contains('hidden')?label(term)+' · ':'')+(importing?'已导入 '+rows.size+' 门候选':'已载入 '+catalog.size+' 门课程');
       only.checked=importing;
       render(true);
     }catch(e){
       if(id!==loadId)return;
       status.textContent=e instanceof SyntaxError?'文件不是有效的 JSON':e.message;
-      if(!catalog.size){loadPicks();only.checked=picks.size>0;render(true)}
+      if(!catalog.size){picks=readPicks(term);only.checked=picks.size>0;render(true)}
       else saved.value=term||'legacy';
     }
   }

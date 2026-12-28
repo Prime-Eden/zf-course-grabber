@@ -68,7 +68,7 @@
 #planner .pick-entry li>span{line-height:32px}
 #planner #pickList{overflow-anchor:none}
 #planner #undoPick{min-height:30px;flex:none;color:var(--brand);font-size:13px}
-#planner #undoPick[hidden]{display:none}
+#planner #undoPick[hidden],#planner #copyLegacy[hidden]{display:none}
 #planner #basketCount{color:var(--brand);font-weight:500;margin-left:6px}
 #planner .pick-basket{font-size:13px;color:var(--text-2)}
 #planner .pick-entry strong{color:var(--text)}
