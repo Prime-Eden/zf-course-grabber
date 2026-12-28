@@ -5,7 +5,7 @@ from types import SimpleNamespace
 from unittest.mock import Mock, mock_open, patch
 
 sys.path.insert(0, 'course_grabber')
-from auth import JW_Session, ScheduleError, BASE_URL
+from auth import JW_Session, ScheduleError, BASE_URL, _schedule_grid
 with patch('builtins.open', mock_open(read_data='offline-test-key')):
     import app as app_module
 
@@ -42,6 +42,19 @@ class PersonalScheduleTests(unittest.TestCase):
                     self.jw.get_schedule('2026', '3')
                 self.assertEqual(caught.exception.code, 'data_missing')
 
+    def test_merged_periods_preserve_weekday_and_do_not_duplicate_courses(self):
+        empty = ('', 1, 1)
+        grid = _schedule_grid([
+            [('上午', 2, 1), ('1', 1, 1), empty, empty, ('合成数学 1-15周', 2, 1)] + [empty]*4,
+            [('2', 1, 1), empty, empty, ('合成物理 1-8周', 1, 1)] + [empty]*3,
+        ])
+        with patch.object(self.jw, '_schedule_tables', return_value=[grid]):
+            events = self.jw.get_schedule('2026', '3')['courses']
+        self.assertEqual([(x['day'], x['period_start'], x['period_end']) for x in events],
+                         [('星期三', 1, 2), ('星期四', 2, 2)])
+        with self.assertRaises(ScheduleError):
+            _schedule_grid([[('上午', 2, 1)]])
+
     def test_invalid_term_and_logged_out_send_nothing(self):
         with patch.object(self.jw, '_schedule_tables') as query:
             for year, term in ((None, '3'), ('2026', '16'), ('2026', '1')):
@@ -69,7 +82,7 @@ class PersonalScheduleTests(unittest.TestCase):
         page.url = BASE_URL + '/kbcx/xskbcx_cxXskbcxIndex.html'
         page.goto.return_value.status = 200
         page.content.return_value = '<html>合成课表</html>'
-        page.evaluate.return_value = [TABLE]
+        page.evaluate.return_value = [[[(text, 1, 1) for text in TABLE[2]]]]
         module = SimpleNamespace(sync_playwright=Mock())
         module.sync_playwright.return_value.__enter__ = Mock(return_value=driver)
         module.sync_playwright.return_value.__exit__ = Mock(return_value=False)

@@ -95,6 +95,44 @@ class ScheduleError(Exception):
         self.extra = extra
 
 
+def _schedule_grid(body):
+    """Expand merged cells once, retaining the actual period range of each course."""
+    grid = [[None] * 9 for _ in body]
+    invalid = ScheduleError('课表合并单元格或节次不完整', code='data_missing')
+    for i, row in enumerate(body):
+        col = 0
+        for text, height, width in row:
+            while col < 9 and grid[i][col] is not None:
+                col += 1
+            if col + width > 9 or i + height > len(body) or not height or not width:
+                raise invalid
+            if col >= 2 and width > 1 and text.strip() not in ('', '无'):
+                raise invalid
+            for y in range(i, i + height):
+                for x in range(col, col + width):
+                    if grid[y][x] is not None:
+                        raise invalid
+                    grid[y][x] = (text, height) if (y, x) == (i, col) else ('', 1)
+        if None in grid[i]:
+            raise invalid
+    periods = []
+    for row in grid:
+        numbers = re.findall(r'\d+', row[1][0])
+        if len(numbers) not in (1, 2):
+            raise invalid
+        periods.append((int(numbers[0]), int(numbers[-1])))
+    result = [['时间段', '节次'] + ['星期' + day for day in '一二三四五六日']]
+    for i, row in enumerate(grid):
+        start, end = periods[i]
+        cells = []
+        for text, height in row[2:]:
+            if text.strip() not in ('', '无') and not re.search(r'\d+\s*[-—–]\s*\d+\s*节', text):
+                text = f'({start}-{periods[i + height - 1][1]}节) ' + text
+            cells.append(text)
+        result.append([f'{start}-{end}节', *cells])
+    return result
+
+
 class QueryError(Exception):
     """结构化查询失败（成绩 / 考试等）。
 
@@ -626,6 +664,7 @@ class JW_Session:
                     failure = '未找到个人课表的学期选择器，教务页面可能已变更，请先在官网查询。'
                     page.wait_for_selector('#xnm option', state='attached')
                     page.wait_for_selector('#xqm option', state='attached')
+                    initial_term = (page.input_value('#xnm'), page.input_value('#xqm'))
                     failure = '未能选中该学年，请核对教务官网可查的学年。'
                     page.select_option('#xnm', year, force=True)
                     failure = '未能选中该学期，请切换学期或核对教务官网可查的学期。'
@@ -641,10 +680,13 @@ class JW_Session:
                     failure = '无法记录查询前的课表状态，请在官网核对。[KB04]'
                     before = page.evaluate_handle('''() => {
                         const cells = new WeakMap();
+                        const titles = new WeakMap();
                         for (const table of document.getElementsByTagName("table"))
-                            for (const row of table.rows)
+                            for (const row of table.rows) {
+                                if (row.textContent.includes("学年")) titles.set(table, row.textContent);
                                 for (const cell of row.cells) cells.set(cell, cell.textContent);
-                        return cells;
+                            }
+                        return {cells, titles};
                     }''')
                     failure = '未能调用教务页面的课表查询功能，页面可能已变更，请先在官网查询。'
                     page.evaluate('cxKbContent(paramMap(),xszd)')
@@ -653,29 +695,38 @@ class JW_Session:
                     if 'login_slogin' in page.url or _message_signal(page.content()) == 'session':
                         raise ScheduleError('登录已失效，请重新登录', code='session')
                     failure = '未能核对新课表，请在官网查看所选学期。[KB05]'
-                    tables = page.evaluate('''([before, year, term]) => {
+                    tables = page.evaluate(r'''([before, year, term, sameTerm]) => {
                         if (document.getElementById("xnm")?.value !== year ||
                             document.getElementById("xqm")?.value !== term) return null;
                         const fresh = [];
+                        const expected = year + "-" + (+year+1) + "学年第" + (term==="3"?"1":"2") + "学期";
+                        const title = text => (text||"").replace(/\s/g,"").match(/\d{4}-\d{4}学年第[12]学期/)?.[0];
+                        const weekdays = [..."一二三四五六日"].map(d=>"星期"+d);
                         for (const table of document.getElementsByTagName("table")) {
                             const rows = Array.from(table.rows);
-                            const header = rows.slice(0, 2).findIndex(row =>
-                                row.textContent.includes("星期一") && row.textContent.includes("星期日"));
+                            const header = rows.findIndex(row => row.cells.length===9 &&
+                                weekdays.every((day,i)=>row.cells[i+2].textContent.replace(/\s/g,"").includes(day)));
                             if (header < 0) continue;
+                            const shown = title(rows.slice(0,header).map(r=>r.textContent).join(""));
+                            if (shown && shown !== expected) continue;
                             const body = rows.slice(header + 1);
-                            const days = body.flatMap(row => Array.from(row.cells).slice(-7));
-                            const unchanged = c => before.get(c) === c.textContent;
-                            if (days.every(unchanged) || days.some(c =>
-                                unchanged(c) && c.textContent.trim() && c.textContent.trim() !== "无")) continue;
-                            fresh.push(rows.map(row => Array.from(row.cells, c => c.innerText.trim())));
+                            if (!body.length) continue;
+                            if (!sameTerm || !shown || title(before.titles.get(table)) !== expected) {
+                                const days = body.flatMap(row => Array.from(row.cells).slice(-7));
+                                const unchanged = c => before.cells.get(c) === c.textContent;
+                                if (days.every(unchanged) || days.some(c =>
+                                    unchanged(c) && c.textContent.trim() && c.textContent.trim() !== "无")) continue;
+                            }
+                            fresh.push(body.map(row => Array.from(row.cells, c =>
+                                [c.innerText.trim(), c.rowSpan, c.colSpan])));
                         }
                         return fresh;
-                    }''', [before, year, term])
+                    }''', [before, year, term, initial_term == (year, term)])
                     if tables is None:
                         raise ScheduleError('教务页面的学期已变化，请重新选择学期。')
                     if not tables:
                         raise ScheduleError('未检测到所选学期的新课表，请在官网核对。[KB06]')
-                    return tables
+                    return [_schedule_grid(t) for t in tables]
                 finally:
                     browser.close()
         except ScheduleError:
