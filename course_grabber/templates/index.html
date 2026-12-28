@@ -437,7 +437,7 @@ input[type=checkbox],input[type=radio]{accent-color:var(--brand)}
 
 <dialog id="planner" aria-labelledby="plannerTitle">
   <div class="tools"><h2 id="plannerTitle">离线挑课</h2><button class="btn" id="closePlanner">关闭</button></div>
-  <p>点课程看班级，选班即加入清单。多个班按点击顺序排列。清单保存在本浏览器，所有账号共用，尚未提交教务。</p>
+  <p>选班后自动保存到本机，先选的是首选，后选的是备选。清单由本浏览器的所有账号共用，不会提交到教务。</p>
   <div class="tools">
     <select id="savedTerms" aria-label="已保存的学期" class="hidden"></select>
     <button class="btn" id="pickCatalog">打开本地文件</button>
@@ -476,9 +476,9 @@ input[type=checkbox],input[type=radio]{accent-color:var(--brand)}
 <nav class="jump" aria-label="快速定位"><a href="#xkSchedulePanel">周课表</a><a href="#taskPanel">任务</a><a href="#catalogPanel">课程库</a><a href="#activity">动态</a></nav>
 <div class="dual">
 <section class="panel" id="taskPanel">
-  <div class="panel-h"><button type="button" onclick="openPlanTools('groups')">分组与顺序</button><button type="button" onclick="openPlanTools('schedule')">搭配排课</button></div>
   <div class="panel-h"><svg class="ui-icon" aria-hidden="true"><use href="#ui-tasks"/></svg>选课任务 <span id="taskCount" class="sub"></span>
     <button class="push" onclick="restorePlan()"><svg class="ui-icon" aria-hidden="true"><use href="#ui-history"/></svg>恢复计划</button>
+    <button type="button" aria-haspopup="dialog" title="调整选课顺序、设置组内上限或按空闲时间排课" onclick="openPlanTools('groups')">高级排课</button>
     <button onclick="document.getElementById('displayOptions').showModal()"><svg class="ui-icon" aria-hidden="true"><use href="#ui-tune"/></svg>监视项</button>
   </div>
   <div id="taskList"><div class="empty">正在读取任务…</div></div>

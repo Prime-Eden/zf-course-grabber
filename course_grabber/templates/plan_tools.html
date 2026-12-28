@@ -17,25 +17,25 @@
 @media(max-width:600px){ #planTools{padding:12px}#planTools button{min-height:40px}#planTools .pt-name{flex-basis:100%}}
 </style>
 <dialog id="planTools" aria-labelledby="planToolsTitle">
-  <header><h2 id="planToolsTitle">计划分组与搭配</h2><button type="button" data-close>关闭</button></header>
-  <nav aria-label="计划工具"><button type="button" data-tab="groups">分组与顺序</button><button type="button" data-tab="schedule">搭配排课</button></nav>
+  <header><h2 id="planToolsTitle">高级排课</h2><button type="button" data-close>关闭</button></header>
+  <nav aria-label="计划工具"><button type="button" data-tab="groups">选课顺序与分组</button><button type="button" data-tab="schedule">按时间推荐班级</button></nav>
   <section data-section="groups">
-    <h3>计划顺序</h3><p>同组达到上限即停止继续选入。上移优先，满班或慢查不会阻塞后面的课程。留空组名沿用逐门选课。</p>
+    <h3>先选哪门课？</h3><p>把优先选的课移到上面。若三门课只想选一门，给它们填相同的组名，上限设为 1。组名留空的课各自独立。</p>
     <div data-group-rows></div>
     <footer><button type="button" data-save-groups>确认保存分组与顺序</button></footer>
   </section>
   <section data-section="schedule" hidden>
-    <h3>参与搭配的课程</h3><p>从当前计划及课程库中勾选。搭配组同名表示备选，组间各选一门一班，最多三组。结果只作本地规划。修改计划分组后请先保存。</p>
+    <h3>想上哪些课？</h3><p>勾选课程，再填需要留空的时段。每组推荐一门课的一个班，最多三组。可互相替代的课填相同组名。确认采用后才会修改计划。</p>
     <div data-candidates></div>
-    <h3>禁排时段</h3>
+    <h3>哪些时段要留空？</h3>
     <div class="pt-row"><label>周几<select data-day><option value="1">一</option><option value="2">二</option><option value="3">三</option><option value="4">四</option><option value="5">五</option><option value="6">六</option><option value="7">日</option></select></label>
       <label>起始节<input type="number" data-start min="1" max="12" value="1"></label><label>结束节<input type="number" data-end min="1" max="12" value="2"></label>
-      <label>周次<input type="text" data-weeks placeholder="留空为整学期"></label><button type="button" data-add-block>添加禁排</button>
-    </div><small>周次用逗号分隔，例如 1,3,5。禁排作为硬约束，少早八作为软偏好。</small>
+      <label>周次<input type="text" data-weeks placeholder="留空为整学期"></label><button type="button" data-add-block>添加留空时段</button>
+    </div><small>多个周次用逗号分隔，例如 1,3,5。排课会避开留空时段，早八则尽量减少。</small>
     <div data-blocks></div>
-    <p><label><input type="checkbox" data-held checked>将课表已预留的节次用作禁排</label></p>
+    <p><label><input type="checkbox" data-held checked>避开课表中已预留的时段</label></p>
     <p><label><input type="checkbox" data-early>尽量少早八</label></p>
-    <button type="button" data-recommend>生成搭配建议</button>
+    <button type="button" data-recommend>推荐班级组合</button>
     <div data-results></div>
   </section>
   <p data-status role="status" aria-live="polite"></p>
