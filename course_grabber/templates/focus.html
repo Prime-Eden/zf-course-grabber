@@ -152,7 +152,7 @@ body:has(#focusDialog[open]){overflow:hidden}
     <p id="focusStopMessage" role="status"></p>
     <div class="fc-heading">
       <div><h3 id="focusMode" role="status"></h3><p class="fc-note" id="focusTerm"></p></div>
-      <div class="fc-stamp"><span id="focusDate"></span><time id="focusTime"></time>状态更新时间</div>
+      <div class="fc-stamp"><span id="focusDate"></span><time id="focusTime"></time>上次同步 · 北京时间</div>
     </div>
     <div class="fc-main">
       <section aria-label="监控概览">
@@ -199,8 +199,8 @@ body:has(#focusDialog[open]){overflow:hidden}
     updateText(find('focusTotal'), items.length);
     updateText(find('focusRunning'), running);
     updateText(find('focusSuccess'), items.filter(task => task.status === 'success').length);
-    find('focusTime').textContent = lastSync ? lastSync.toLocaleTimeString('zh-CN', {hour12:false}) : '尚未同步';
-    find('focusDate').textContent = lastSync ? lastSync.toLocaleDateString('zh-CN', {year:'numeric', month:'long', day:'numeric', weekday:'short'}) : '';
+    find('focusTime').textContent = lastSync ? campusClock.format(lastSync) : '尚未同步';
+    find('focusDate').textContent = lastSync ? lastSync.toLocaleDateString('zh-CN', {timeZone:'Asia/Shanghai',year:'numeric', month:'long', day:'numeric', weekday:'short'}) : '';
     find('focusStop').disabled = stopping || !active;
     updateText(find('focusStop'), stopping ? '正在停止…' : '停止全部');
     const list = find('focusTasks');
@@ -225,11 +225,11 @@ body:has(#focusDialog[open]){overflow:hidden}
         item.dataset.status = badge.dataset.status = segment.dataset.status = task.status;
       }
       updateText(name, task.course_name || task.course_id || '课程名称未提供');
-      updateText(badge, labels[task.status] || '状态未识别');
+      updateText(badge, taskState(task) || labels[task.status] || '状态未识别');
       segment.title = (task.course_name || task.course_id || '课程') + ' · ' + badge.textContent;
       const checked = task.attempts && task.last_checked_at > 0 ? new Date(task.last_checked_at * 1000) : null;
-      const time = checked && !Number.isNaN(checked.getTime()) ? checked.toLocaleTimeString('zh-CN', {hour12:false}) : '未提供';
-      updateText(meta, '尝试 ' + (task.attempts ?? '—') + ' 次 · 最近检查 ' + time);
+      const time = checked && !Number.isNaN(checked.getTime()) ? campusClock.format(checked) : '未提供';
+      updateText(meta, '检查 ' + (task.attempts ?? '—') + ' 次 · 上次检查 ' + time);
       updateText(message, task.last_msg || '');
       message.hidden = !task.last_msg;
       const resultText = task.last_result && task.last_result !== task.last_msg ? task.last_result : '';

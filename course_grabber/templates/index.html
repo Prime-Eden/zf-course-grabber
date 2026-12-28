@@ -388,11 +388,10 @@ input[type=checkbox],input[type=radio]{accent-color:var(--brand)}
   <form method="dialog">
     <div class="panel-h">工作台显示设置<button class="push">完成</button></div>
     <fieldset><legend>任务信息</legend>
-      <label><input type="checkbox" value="attempts" checked> 尝试次数</label>
+      <label><input type="checkbox" value="attempts" checked> 检查次数</label>
       <label><input type="checkbox" value="interval"> 设定间隔</label>
       <label><input type="checkbox" value="checked"> 上次检查</label>
       <label><input type="checkbox" value="choices" checked> 目标班级</label>
-      <label><input type="checkbox" value="term"> 任务学期</label>
     </fieldset>
     <fieldset><legend>辅助信息</legend>
       <label><input type="checkbox" value="activity" checked> 操作动态</label>
@@ -400,6 +399,15 @@ input[type=checkbox],input[type=radio]{accent-color:var(--brand)}
     </fieldset>
     <p>在选班时设置监控间隔。恢复计划后，间隔会重置为默认值。</p>
     <p>显示偏好自动保存在此浏览器。 <button type="button" onclick="this.closest('dialog').close();startTour()">重看导览</button></p>
+  </form>
+</dialog>
+<dialog id="launchDialog" aria-labelledby="launchTitle" aria-describedby="launchNotice">
+  <form method="dialog">
+    <h2 id="launchTitle"></h2>
+    <p id="launchScope"></p>
+    <ul id="launchCourses"></ul>
+    <p id="launchNotice"></p>
+    <div class="tools"><button class="push" value="cancel" autofocus>取消</button><button class="btn-pri" value="accept" id="launchAccept"></button></div>
   </form>
 </dialog>
 <dialog id="termDialog" aria-labelledby="termTitle" aria-describedby="termHelp">
@@ -492,8 +500,13 @@ input[type=checkbox],input[type=radio]{accent-color:var(--brand)}
     <button onclick="document.getElementById('displayOptions').showModal()"><svg class="ui-icon" aria-hidden="true"><use href="#ui-tune"/></svg>监视项</button>
   </div>
   <div id="taskList"><div class="empty">正在读取任务…</div></div>
+  <div id="launchError" role="alert"></div>
   <div class="panel-f">
-    <select aria-label="目标阶段" id="targetPhase" onchange="updateMonUI()"><option value="">选择阶段</option><option value="2">第二阶段</option><option value="3">第三阶段</option></select>
+    <div id="targetPhase" role="radiogroup" aria-label="目标阶段" aria-describedby="phaseHint" onchange="updateMonUI()">
+      <label><input type="radio" name="monitorPhase" value="2">第二阶段</label>
+      <label><input type="radio" name="monitorPhase" value="3">第三阶段</label>
+    </div>
+    <span id="phaseHint" role="status"></span>
     <button class="push btn-pri" id="startBtn" onclick="startMon()" disabled><svg class="ui-icon" aria-hidden="true"><use href="#ui-start"/></svg>启动全部</button>
     <button class="danger" id="stopBtn" onclick="stopMon()" disabled><svg class="ui-icon" aria-hidden="true"><use href="#ui-stop"/></svg>全部停止</button>
   </div>
@@ -654,7 +667,7 @@ let loggedIn=false,monitoring=false,activePage='xk',activeKklxdm='',tasks=[],cat
 /* 搜索分页状态（自研分页：教务不回真实总数，后端聚合后本地切片）*/
 let searchPage=1,searchPageSize=10,riskAccepted=false;
 let lastSearchData=null; // 最近一次搜索结果：加入/取消抢课直接重渲染，不再整页重查
-const GRAB_RISK_TEXT='即将启动自动抢课：\n① 监控期间程序将按设定间隔自动查询余量，并在有余量时自动提交选课请求；\n② 未指定教学班时，自动选择第一个有余量的班；\n③ 请先核对任务课程与学期正确，注意时间冲突与重复选课。\n\n确认启动？';
+const campusClock=new Intl.DateTimeFormat('zh-CN',{timeZone:'Asia/Shanghai',hourCycle:'h23',hour:'2-digit',minute:'2-digit',second:'2-digit'});
 
 function esc(s){return String(s==null?'':s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&#39;')}
 
@@ -1363,7 +1376,7 @@ async function readTasks(save){
     if(!d.ok)throw Error('请重新登录');
     tasks=d.tasks;monitoring=d.monitoring;syncFailed=false;
     lastSync=new Date();
-    sync.textContent='任务同步 '+lastSync.toLocaleTimeString('zh-CN',{hour12:false})+' · '+Math.round(performance.now()-startedAt)+' ms';
+    sync.textContent='上次同步 '+campusClock.format(lastSync)+' 北京时间 · '+Math.round(performance.now()-startedAt)+' ms';
     const lastPlan=displayedPlan;
     const target=tasks.find(t=>t.prepared)||d.term;
     displayedPlan={owner:d.owner,xnm:target.xnm,xqm:target.xqm,task_ids:tasks.map(t=>t.task_id)};
@@ -1404,6 +1417,13 @@ for(const field of monitorFields)field.onchange=()=>{
   try{localStorage.setItem('course-hidden-fields',JSON.stringify([...monitorFields].filter(f=>!f.checked).map(f=>f.value)))}catch{}
 };
 
+function classScope(t){
+  const count=t.choices.length||(t.target_jxb_id?1:0);
+  return count>1?'首选 + '+(count-1)+' 个备选':count?'指定班级':'不限班';
+}
+function taskState(t){
+  return t.waiting_phase?'等待第'+t.waiting_phase+'阶段开放':t.prepared&&t.status==='idle'?'预备计划':'';
+}
 function renderTasks(){
   const c=document.getElementById('taskList');
   const waiting=tasks.filter(t=>t.waiting_phase).length;
@@ -1411,19 +1431,19 @@ function renderTasks(){
   if(!tasks.length){lastTaskMarkup=null;c.innerHTML='<div class="empty">从课程库选班，或恢复本学期计划</div>';return}
   const labels={running:'监控中',success:'已选上',idle:'待启动',stopped:'已停止',failed:'未成功'};
   const html=tasks.map(t=>{
-    const time=t.last_checked_at&&t.attempts?new Date(t.last_checked_at*1000).toLocaleTimeString('zh-CN',{hour12:false}):'—';
+    const time=t.last_checked_at&&t.attempts?campusClock.format(t.last_checked_at*1000):'—';
     const tid=esc(t.task_id||t.course_id);
     const logs=(t.log||[]).slice(-60).map(esc).join('\n');
-    return '<article class="task-item"><div><b>'+esc(t.course_name||t.course_id)+'</b>'+
-      '<span class="task-state '+esc(t.status)+'">'+esc(t.waiting_phase?'等待第'+t.waiting_phase+'阶段开放':t.prepared&&t.status==='idle'?'预备计划':labels[t.status]||t.status)+'</span>'+
+    return '<article class="task-item"><div><b>'+esc(t.course_name||'未命名课程')+'</b>'+
+      '<span class="task-state '+esc(t.status)+'">'+esc(taskState(t)||labels[t.status]||t.status)+'</span>'+
+      '<div class="task-fields">'+
       (t.group_id?'<small>组 '+esc(t.group_id)+' · 已选 '+tasks.filter(x=>x.group_id===t.group_id&&x.status==='success').length+' / '+esc(t.group_limit)+' · '+tasks.filter(x=>x.group_id===t.group_id).length+' 门候选</small>':'')+
-      '<div class="task-fields"><small data-field="choices">'+esc(t.choices.length?t.choices.join(' → '):t.target_jxb_id||'不限班')+'</small>'+
-      '<small data-field="attempts">尝试 '+esc(t.attempts)+' 次</small>'+
-      '<small data-field="checked">检查 '+time+'</small>'+
-      '<small data-field="interval">间隔 '+esc(t.interval)+' s</small>'+
-      '<small data-field="term">'+termLabel(t)+'</small></div>'+
+      '<small data-field="choices">'+classScope(t)+'</small>'+
+      '<small data-field="attempts">检查 '+esc(t.attempts)+' 次</small>'+
+      '<small data-field="checked" title="北京时间">上次检查 '+time+'</small>'+
+      '<small data-field="interval">设定间隔 '+esc(t.interval)+' s</small></div>'+
       '<button class="push" data-remove="'+esc(t.course_id)+'">移出计划</button></div>'+
-      (logs?'<details data-tid="'+tid+'"><summary>'+esc(t.last_msg||'任务日志')+'</summary><pre>'+logs+'</pre></details>':esc(t.last_msg||''))+'</article>';
+      (logs?'<details data-tid="'+tid+'"><summary>'+esc(t.last_msg===taskState(t)?'任务日志':t.last_msg||'任务日志')+'</summary><pre>'+logs+'</pre></details>':esc(t.last_msg||''))+'</article>';
   }).join('');
   if(lastTaskMarkup===html)return;
   lastTaskMarkup=html;
@@ -1449,7 +1469,7 @@ function logAdd(msg){
   const atEnd=box.scrollTop+box.clientHeight>=box.scrollHeight-2;
   const entry=document.createElement('div');
   const time=document.createElement('time');
-  time.textContent=new Date().toLocaleTimeString('zh-CN',{hour12:false});
+  time.textContent=campusClock.format(new Date());
   entry.append(time,String(msg));
   box.append(entry);
   if(box.children.length>60)box.firstElementChild.remove();
@@ -1457,13 +1477,36 @@ function logAdd(msg){
 }
 
 let starting=false;
+const phaseOptions=document.querySelectorAll('#targetPhase input');
+const selectedPhase=()=>document.querySelector('#targetPhase :checked')?.value;
+function confirmLaunch(plan,round=null){
+  const dialog=document.getElementById('launchDialog');
+  document.getElementById('launchTitle').textContent=round?'请核实当前选课阶段':'确认开启自动选课';
+  document.getElementById('launchScope').textContent=termLabel(plan)+' · 第'+plan.phase+'阶段 · 全部 '+tasks.length+' 门';
+  document.getElementById('launchCourses').replaceChildren(...tasks.map(t=>{
+    const li=document.createElement('li');
+    li.textContent=(t.course_name||'未命名课程')+' · '+classScope(t);
+    return li;
+  }));
+  document.getElementById('launchNotice').textContent=round?
+    (round.message||'教务未标明阶段。')+'\n请先核实当前为第'+plan.phase+'阶段。本次仅监控本轮，有余量时自动提交，关窗或换轮后停止。':
+    '请核对学期、课程和时间冲突，保持登录并让助手持续运行。\n指定阶段开放后将自动查询余量并提交选课。若已开放，将立即开始。'+
+    (tasks.some(t=>!t.choices.length&&!t.target_jxb_id)?'不限班课程会选择第一个有余量的班。':'');
+  document.getElementById('launchAccept').textContent=round?'已核实，启动本轮':'确认自动选课';
+  dialog.returnValue='';
+  dialog.showModal();
+  return new Promise(resolve=>dialog.addEventListener('close',()=>resolve(dialog.returnValue==='accept'),{once:true}));
+}
 async function startMon(){
-  const phase=document.getElementById('targetPhase').value;
+  const phase=selectedPhase();
   if(starting||syncFailed||monitoring||!phase||!tasks.length||!displayedPlan)return;
   const plan={...displayedPlan,phase};
-  if(!confirm(termLabel(plan)+' · 第'+phase+'阶段 · 所列全部 '+tasks.length+' 门课程\n'+tasks.map(t=>t.course_name||t.course_id).join('、')+'\n确认后请保持登录并保持助手运行。指定阶段开放后自动监控，若已开放则立即监控。\n'+GRAB_RISK_TEXT))return;
-  starting=true;updateMonUI();
+  const error=document.getElementById('launchError');
+  error.textContent='';
+  starting=true;
   try{
+    if(!await confirmLaunch(plan))return;
+    updateMonUI();
     if(!riskAccepted){
       const ad=await taskPost('grab/accept-risk',{});
       if(!ad.ok)throw Error(ad.error||'风险确认失败');
@@ -1471,13 +1514,17 @@ async function startMon(){
     }
     let d=await taskPost('monitor/start',plan);
     if(Number.isInteger(d.confirmation)){
-      if(!confirm(d.message+'\n已核实当前是第'+phase+'阶段？确认后将持续监控本轮，有余量时自动提交。关窗或换轮后停止。'))return;
+      if(!await confirmLaunch(plan,d))return;
       d=await taskPost('monitor/start',{...plan,confirmation:d.confirmation});
     }
     if(!d.ok){if(d.error==='risk_not_accepted')riskAccepted=false;throw Error(d.message||'启动失败')}
     monitoring=true;
     logAdd(d.message+'，目标第'+phase+'阶段');await refreshTasks();
-  }catch(e){alert(e.message)}finally{starting=false;updateMonUI()}
+  }catch(e){
+    error.textContent='启动未确认，请核对任务状态。'+e.message;
+    logAdd(error.textContent);
+    await refreshTasks();
+  }finally{starting=false;updateMonUI()}
 }
 
 async function stopMon(){
@@ -1491,8 +1538,20 @@ async function stopMon(){
 function updateMonUI(){
   renderWorkspaceStatus();
   document.getElementById('taskPanel').classList.toggle('sync-failed',syncFailed);
-  document.getElementById('startBtn').disabled=starting||syncFailed||monitoring||!tasks.length||!document.getElementById('targetPhase').value;
-  document.getElementById('startBtn').lastChild.textContent=starting?'启动中…':tasks.some(t=>t.prepared)&&!monitoring?'启动并等待开放':'启动全部';
+  const phase=selectedPhase(),start=document.getElementById('startBtn');
+  if(monitoring||!tasks.length)document.getElementById('launchError').textContent='';
+  const options=document.getElementById('targetPhase');
+  options.classList.toggle('hidden',monitoring);
+  options.classList.toggle('needs-phase',!!tasks.length&&!phase&&!syncFailed);
+  for(const option of phaseOptions)option.disabled=starting||monitoring||!tasks.length;
+  const hint=document.getElementById('phaseHint');
+  hint.textContent=syncFailed?'请先刷新任务状态':monitoring?
+    (tasks.some(t=>t.waiting_phase)?'请保持登录，开放后自动选课':'正在监控，出现余量时自动选课'):
+    !tasks.length?'先添加课程':!phase?'请先选择阶段，再启动':'第'+phase+'阶段 · 共 '+tasks.length+' 门';
+  start.classList.toggle('hidden',monitoring);
+  start.disabled=starting||syncFailed||monitoring||!tasks.length||!phase;
+  start.lastChild.textContent=starting?'启动中…':tasks.some(t=>t.prepared)?'启动并等待开放':'启动全部';
+  document.getElementById('stopBtn').classList.toggle('hidden',!monitoring);
   document.getElementById('stopBtn').disabled=!monitoring;
   renderFocus();
 }
@@ -1925,11 +1984,11 @@ function initPlanner(){
       dialog.close();
       if(activePage!=='xk')navTo('xk',false);
       setView('overview');
-      el('targetPhase').value='';
+      for(const option of phaseOptions)option.checked=false;
       updateMonUI();
       logAdd(result.message+(skipped?'。已在计划或未选班的 '+skipped+' 门保持不变。':''));
       el('taskPanel').scrollIntoView({block:'nearest'});
-      el('targetPhase').focus({preventScroll:true});
+      phaseOptions[0].focus();
     }catch(e){warning.textContent=e.message}
     finally{button.disabled=false;button.textContent='确认加入计划'}
   };
