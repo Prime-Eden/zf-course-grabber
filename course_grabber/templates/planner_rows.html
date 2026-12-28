@@ -55,12 +55,11 @@
   }
   copyLegacy.onclick=()=>{
     const matches=missingFavorites();
-    if(!matches.length||!confirm('把 '+matches.length+' 门旧收藏复制到'+label(term)+'？原清单保留，已有选班不变。'))return;
+    if(!matches.length)return;
     previous=new Map(picks);
     for(const [id,row] of matches)picks.set(id,row);
     only.checked=true;
-    render(true);
-    commitPick('已带入 '+matches.length+' 门收藏，点课程选班');
+    commitPick('已带入 '+matches.length+' 门收藏，点课程选班',null,true);
   };
   const basket=el('pickList'),feedback=el('pickFeedback'),undo=el('undoPick');
   let expanded='',results=[],previous=null;
@@ -74,7 +73,7 @@
     const pick=picks.get(idOf(row));
     const choices=pick?.choices||[];
     if(!row.classes.length)return '<p>'+(row.class_count?'这份目录只记录了 '+row.class_count+' 个班的总数，没有班级明细。':'这份目录没有班级明细。')+
-      '可点「打开本地文件」导入含班级的课程目录，或在选课开放后登录核对班级。</p>'+
+      '请切换到含班级的学期目录，或在选课开放后登录核对班级。</p>'+
       '<button class="pick-choice" data-collect aria-pressed="'+!!pick+'"><span>'+(pick?'已在清单中 · 尚未选班':'加入清单，暂不选班')+'</span><b>'+(pick?'取消收藏':'收藏课程')+'</b></button>';
     const missing=choices.some(cid=>!row.classes.some(c=>c.jxb_id===cid));
     if(missing)return '<p>清单中的班级与当前目录不一致。请先从清单移除该课程，再重新选班。</p>';
@@ -91,7 +90,25 @@
       esc([row.course_codes||row.course_id,row.block_name,row.group,row.classes.length?row.classes.length+' 个班可查看':'仅可收藏 · 缺班级明细'].filter(Boolean).join(' · '))+
       '</small></span><b>'+action+(open?'  ▴':'  ▾')+'</b></button>';
   }
-  function render(reset=false){
+  const batch=48;
+  let shown=0;
+  function moreCourses(limit=shown+batch){
+    const end=Math.min(results.length,limit);
+    const html=results.slice(shown,end).map((x,offset)=>{
+      const open=idOf(x)===expanded;
+      return '<article class="pick-course" data-course="'+(shown+offset)+'">'+courseHeader(x,open)+
+        (open?'<div class="pick-classes">'+classRows(x)+'</div>':'')+'</article>';
+    }).join('');
+    list.insertAdjacentHTML('beforeend',html);
+    shown=end;
+  }
+  list.onscroll=()=>{
+    if(shown<results.length&&list.scrollTop+list.clientHeight>=list.scrollHeight-320)moreCourses();
+  };
+  list.onfocusin=e=>{
+    if(shown<results.length&&e.target.closest('article')===list.lastElementChild)moreCourses();
+  };
+  function render(reset=false,focusId='',updateBasket=true){
     const rows=only.checked?[...picks].map(([id,pick])=>{
       const current=catalog.get(id);
       return term&&current?.classes.length?current:pick;
@@ -100,19 +117,20 @@
       block.replaceChildren(new Option('全部板块',''));
       for(const [id,name] of new Map(rows.map(x=>[x.block,x.block_name])))block.add(new Option(name||id,id));
       query.value='';
-      expanded='';
+      expanded=focusId;
       list.scrollTop=0;
     }
     const kw=query.value.trim().toLowerCase();
     results=rows.filter(x=>(!block.value||block.value===x.block)&&
       [x.name,x.course_codes,x.course_id,x.group].some(s=>s.toLowerCase().includes(kw)));
-    list.innerHTML=results.map((x,i)=>{
-      const open=idOf(x)===expanded;
-      return '<article class="pick-course" data-course="'+i+'">'+courseHeader(x,open)+
-        (open?'<div class="pick-classes">'+classRows(x)+'</div>':'')+'</article>';
-    }).join('');
+    const target=focusId?results.findIndex(x=>idOf(x)===focusId):-1;
+    const limit=reset||!updateBasket?batch:shown;
+    list.replaceChildren();
+    shown=0;
+    moreCourses(Math.max(batch,limit,target+1));
+    el('pickCount').textContent='共 '+results.length+' 门课程';
     if(!results.length)list.textContent=rows.length?'没有匹配课程，试试其他关键词或板块。':only.checked?'暂未添加，取消「仅看清单」可浏览课程。':'请选择本地课程目录文件。';
-    renderBasket();
+    if(updateBasket)renderBasket();
   }
   function renderBasket(){
     const missing=missingFavorites().length;
@@ -134,23 +152,22 @@
     if(!rows.length)basket.textContent='点击课程展开班级，选好后会出现在这里。';
     const count=rows.reduce((n,x)=>n+x.choices.length,0);
     el('basketCount').textContent=rows.length+' 门 · '+count+' 个班';
-    el('pickCount').textContent='显示 '+results.length+' 门课程';
     el('clearPicks').disabled=el('exportPicks').disabled=el('planPicks').disabled=!rows.length;
     if(el('homePicks'))el('homePicks').textContent=rows.length?'我的清单 · '+rows.length+' 门 · '+count+' 个班':'无需登录，先挑选感兴趣的课程';
   }
-  function commitPick(message,row){
+  function commitPick(message,row,reset=false){
     save();
     undo.hidden=!previous;
     feedback.textContent=message+(el('pickWarning').textContent?' · 仅本次有效':' · 已保存到本机');
     if(!picks.size&&only.checked){only.checked=false;block.value='';row=null}
-    if(row&&!only.checked){
+    if(row&&(!only.checked||picks.has(idOf(row)))){
       const i=results.findIndex(x=>idOf(x)===idOf(row));
-      if(i!==-1){
+      if(i!==-1&&i<shown){
         const open=expanded===idOf(row);
         list.children[i].innerHTML=courseHeader(results[i],open)+(open?'<div class="pick-classes">'+classRows(results[i])+'</div>':'');
       }
       renderBasket();
-    }else render();
+    }else render(reset);
   }
   function change(row,cid){
     const id=idOf(row),pick=picks.get(id);
@@ -195,10 +212,8 @@
     if(!button)return;
     const pick=[...picks.values()][button.closest('[data-entry]').dataset.entry];
     if(button.matches('.pick-edit')){
-      only.checked=!catalog.has(idOf(pick));
-      render(true);
-      expanded=idOf(pick);
-      render();
+      only.checked=true;
+      render(true,idOf(pick));
       const target=list.querySelector('[aria-expanded=true]');
       target.focus({preventScroll:true});
       target.scrollIntoView({block:'center'});
@@ -231,26 +246,28 @@
         if(!r.ok)throw Error(data.error||'目录读取失败');
       }
       if(id!==loadId)return;
-      if(data.term&&!/^\d{4}-(3|12)$/.test(data.term))throw Error('目录学期无效');
+      if(data.term!=null&&(typeof data.term!=='string'||(data.term&&!/^\d{4}-(3|12)$/.test(data.term))))throw Error('目录学期无效');
       const rows=parseRows(data);
       const importing=source&&data.kind==='picks';
-      if(importing&&!confirm('将文件中的 '+rows.size+' 门候选合并至本浏览器的'+label(data.term)+'草稿？同一门课采用文件班序，不会启动监控。')){
-        status.textContent='已取消导入';return;
+      if(!rows.size)throw Error('文件中没有课程，请换一个文件。');
+      if(source&&!importing&&!data.term&&term&&rows.size===catalog.size&&[...rows].every(([id,row])=>{
+        const current=catalog.get(id);
+        return !row.classes.length&&current?.name===row.name&&current.classes.length===row.class_count;
+      })){
+        status.textContent=label(term)+' · 已有完整目录';
+        feedback.textContent='这个文件只有课程总数，已保留含班级的目录。直接搜索选班即可。';
+        return;
       }
       const changed=term!==(data.term||'');
       term=data.term||'';
       previous=null;undo.hidden=true;el('pickWarning').textContent='';
-      picks=readPicks(term);
+      if(changed||!catalog.size)picks=readPicks(term);
       legacy=term?readPicks(''):new Map();
-      if(importing){
-        for(const [k,pick] of rows)picks.set(k,pick);
-        save();
-      }
       if(!importing||changed||!catalog.size)catalog=rows;
       if(!source){
         saved.replaceChildren(...(data.available||[]).map(t=>new Option(label(t),t)));
         saved.value=data.current;
-      }else{
+      }else if(!importing||changed){
         saved.querySelector('option[value=""]')?.remove();
         const current=new Option('本地文件 · '+label(term),'',true,true);
         current.disabled=true;
@@ -260,11 +277,21 @@
       saved.classList.toggle('hidden',saved.options.length<2);
       const hasClasses=[...catalog.values()].some(row=>row.classes.length);
       const hasSavedTerm=[...saved.options].some(o=>o.value&&o.value!=='legacy');
-      feedback.textContent=hasClasses?'点课程展开班级，选班后自动加入清单。':hasSavedTerm?
+      feedback.textContent=hasClasses?'直接搜索选班，无需导入。再点已选班级可取消。':hasSavedTerm?
         '此文件只能收藏。请从左上角切换到已保存的学期目录，再点课程选班。':
         '此文件只能收藏。请打开含班级的 courses-学年-学期.json 文件。';
-      status.textContent=(saved.classList.contains('hidden')?label(term)+' · ':'')+(importing?'已导入 '+rows.size+' 门候选':'已载入 '+catalog.size+' 门课程');
-      only.checked=importing;
+      status.textContent=(saved.classList.contains('hidden')?label(term)+' · ':'')+catalog.size+' 门课程';
+      only.checked=!!importing;
+      if(importing){
+        const additions=[...rows].filter(([id])=>!picks.has(id));
+        if(additions.length){
+          previous=new Map(picks);
+          for(const [id,pick] of additions)picks.set(id,pick);
+          commitPick('新增 '+additions.length+' 门，保留已有 '+(rows.size-additions.length)+' 门的选择',null,true);
+          return;
+        }
+        feedback.textContent='这些课程已在清单中，保留原有选班和顺序。';
+      }
       render(true);
     }catch(e){
       if(id!==loadId)return;

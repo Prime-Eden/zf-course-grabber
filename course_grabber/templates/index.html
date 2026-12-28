@@ -437,10 +437,10 @@ input[type=checkbox],input[type=radio]{accent-color:var(--brand)}
 
 <dialog id="planner" aria-labelledby="plannerTitle">
   <div class="tools"><h2 id="plannerTitle">离线挑课</h2><button class="btn" id="closePlanner">关闭</button></div>
-  <p>选班后自动保存到本机，先选的是首选，后选的是备选。清单由本浏览器的所有账号共用，不会提交到教务。</p>
+  <p>点课程选班，先选首选，再选备选。清单自动保存在本浏览器，所有账号共用，不会提交教务。</p>
   <div class="tools">
     <select id="savedTerms" aria-label="已保存的学期" class="hidden"></select>
-    <button class="btn" id="pickCatalog">打开本地文件</button>
+    <button class="btn" id="pickCatalog">导入目录或清单</button>
     <input type="file" id="catalogFile" accept=".json,application/json" hidden>
     <span id="catalogStatus" role="status"></span>
     <button class="btn" id="copyLegacy" hidden>带入旧收藏</button>
@@ -1872,7 +1872,11 @@ function initPlanner(){
   el('closePlanner').onclick=()=>dialog.close();
   el('pickCatalog').onclick=()=>file.click();
   file.onchange=()=>{if(file.files.length)load(file.files[0]);file.value=''};
-  query.oninput=block.onchange=()=>{render();list.scrollTop=0};
+  query.oninput=block.onchange=e=>{
+    if(e.isComposing)return;
+    list.scrollTop=0;
+    render(false,'',false);
+  };
   only.onchange=()=>render(true);
   el('clearPicks').onclick=()=>{
     previous=new Map(picks);picks.clear();commitPick('已清空当前学期的清单');
