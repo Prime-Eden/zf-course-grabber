@@ -46,7 +46,7 @@ dialog::backdrop{background:#080b1088}
 .login-brand,.wordmark,.nav-actions,.theme-switch,.focus-launch,.tabs,.topnav{display:flex;align-items:center;gap:8px}
 .login-brand{justify-content:space-between;margin-bottom:24px}
 .wordmark{font-size:20px;white-space:nowrap}
-.wordmark svg{color:var(--brand)}
+.wordmark img{flex:none;display:block}
 .theme-switch{justify-content:center;padding:5px 8px}
 .tab.dragging{opacity:.5}
 .nav-actions,.push{margin-left:auto}
@@ -306,7 +306,7 @@ body{--rail:178px}
 .topnav,#mainWrap{margin-left:var(--rail)}
 .rail{position:fixed;inset:0 auto 0 0;width:var(--rail);background:radial-gradient(ellipse at 0 0,#394a8399,transparent 48%),linear-gradient(166deg,#172440,#10192e 65%,#172447);color:#eaf1ff;display:flex;flex-direction:column;gap:4px;padding:12px;overflow-y:auto;z-index:8}
 .rail .wordmark{height:44px;flex:none;padding-left:10px;gap:12px;letter-spacing:2px}
-.rail .wordmark svg{color:#88caff;filter:drop-shadow(0 3px 8px #4772ff)}
+.rail .wordmark img{filter:drop-shadow(0 2px 4px #07183155)}
 .rail-label{font-size:11px;letter-spacing:1px;color:#9fafce;margin:22px 12px 6px}
 .tabs,.rail-tools{display:flex;flex-direction:column;gap:4px;align-items:stretch}
 .rail button{display:flex;align-items:center;gap:12px;background:transparent;border:0;color:#cad5eb;min-height:40px;padding:0 12px;border-radius:8px;font-size:14px;white-space:nowrap}

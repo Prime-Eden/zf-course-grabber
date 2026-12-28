@@ -9,6 +9,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 
 <title>课序 · 选课助手</title>
+<link rel="icon" href="/static/kexu.ico">
 <script>
 function setTheme(value){
   document.documentElement.dataset.theme=value==='light'?'light':'dark';
@@ -334,7 +335,7 @@ input[type=checkbox],input[type=radio]{accent-color:var(--brand)}
 <div class="topnav" id="topnav" style="display:none">
 
 <aside class="rail" id="rail">
-<strong class="wordmark"><svg width="28" height="24" viewBox="0 0 28 24" aria-hidden="true"><path fill="currentColor" d="M0 22 5 3l11-2-5 18z"/><path fill="currentColor" opacity=".7" d="M12 19 17 5l11-3-5 15z"/></svg>课序</strong>
+<strong class="wordmark"><img src="/static/kexu.ico" width="32" height="32" alt="">课序</strong>
 <span class="rail-label">教务空间</span>
 <nav class="tabs" aria-label="主导航">
   <button class="tab" aria-label="工作台" data-page="xk" draggable="true" onclick="navTo('xk')"><svg class="ui-icon" aria-hidden="true"><use href="#ui-grid"/></svg><span>工作台</span></button>
@@ -430,7 +431,7 @@ input[type=checkbox],input[type=radio]{accent-color:var(--brand)}
   <footer><span id="commandCount" role="status"></span><span><kbd>↑</kbd> <kbd>↓</kbd> 选择　<kbd>Enter</kbd> 执行</span></footer>
 </dialog>
 <section id="loginSec" class="login-card" aria-labelledby="loginTitle">
-  <div class="login-brand"><strong class="wordmark"><svg width="28" height="24" viewBox="0 0 28 24" aria-hidden="true"><path fill="currentColor" d="M0 22 5 3l11-2-5 18z"/><path fill="currentColor" opacity=".7" d="M12 19 17 5l11-3-5 15z"/></svg>课序</strong><button class="theme-switch" title="切换深浅主题" aria-label="切换深浅主题" onclick="changeTheme()"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><circle cx="12" cy="12" r="9"/><path fill="currentColor" d="M12 3a9 9 0 0 1 0 18Z"/></svg></button></div>
+  <div class="login-brand"><strong class="wordmark"><img src="/static/kexu.ico" width="32" height="32" alt="">课序</strong><button class="theme-switch" title="切换深浅主题" aria-label="切换深浅主题" onclick="changeTheme()"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><circle cx="12" cy="12" r="9"/><path fill="currentColor" d="M12 3a9 9 0 0 1 0 18Z"/></svg></button></div>
   <h2 id="loginTitle">登录教务系统</h2>
   <p class="login-note"><svg class="ui-icon" aria-hidden="true"><use href="#ui-lock"/></svg>通过 HTTPS 直连教务，本机不保存密码。</p>
   <div id="bootHint" role="status">正在检查登录状态…</div>
