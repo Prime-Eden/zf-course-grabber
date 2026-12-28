@@ -152,7 +152,10 @@ def _public_catalog(data):
                            for c in classes)
                     or len({c['jxb_id'] for c in classes}) != len(classes)):
                 raise ValueError('目录教学班信息不完整')
-            item['classes'] = [dict(jxb_id=c['jxb_id'], class_name=c['class_name']) for c in classes]
+            item['classes'] = [
+                {k: c[k] for k in ('jxb_id', 'class_name', 'teacher', 'time')
+                 if isinstance(c.get(k), str)} for c in classes
+            ]
         result['rows'].append(item)
     return result
 
@@ -174,6 +177,16 @@ def local_catalog():
                 return jsonify(error='账号已切换，请重新同步'), 409
             folder.mkdir(parents=True, exist_ok=True)
             path = folder / ('courses-' + data['term'] + '.json')
+            # The course list lacks meeting details. Retain only exact same-term class matches.
+            if path.is_file():
+                prior = _public_catalog(json.loads(path.read_text(encoding='utf-8-sig')))
+                if prior.get('term') == data['term']:
+                    details = {(row['block'], row['course_id'], c['jxb_id']): c
+                               for row in prior['rows'] for c in row.get('classes', [])}
+                    for row in data['rows']:
+                        for c in row.get('classes', []):
+                            old = details.get((row['block'], row['course_id'], c['jxb_id']), {})
+                            c.update({k: old[k] for k in ('teacher', 'time') if old.get(k) and not c.get(k)})
             tmp = path.with_suffix('.' + secrets.token_hex(6) + '.tmp')
             try:
                 tmp.write_text(json.dumps(data, ensure_ascii=False, separators=(',', ':')), encoding='utf-8')

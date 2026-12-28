@@ -437,7 +437,7 @@ input[type=checkbox],input[type=radio]{accent-color:var(--brand)}
 
 <dialog id="planner" aria-labelledby="plannerTitle">
   <div class="tools"><h2 id="plannerTitle">离线挑课</h2><button class="btn" id="closePlanner">关闭</button></div>
-  <p>点课程选班，先选首选，再选备选。清单自动保存在本浏览器，所有账号共用，不会提交教务。</p>
+  <p>先点首选班，再点备选班。教师和时间为历史记录，以教务为准。清单由本浏览器所有账号共用，不会提交教务。</p>
   <div class="tools">
     <select id="savedTerms" aria-label="已保存的学期" class="hidden"></select>
     <button class="btn" id="pickCatalog">导入目录或清单</button>
@@ -446,7 +446,7 @@ input[type=checkbox],input[type=radio]{accent-color:var(--brand)}
     <button class="btn" id="copyLegacy" hidden>带入旧收藏</button>
   </div>
   <div class="tools">
-    <input type="search" id="catalogQuery" placeholder="课程名、课程代码或课程 ID" aria-label="搜索离线课程" autofocus>
+    <input type="search" id="catalogQuery" placeholder="搜课程名、教师或课程代码" aria-label="搜索离线课程或教师" autofocus>
     <select id="catalogBlock" aria-label="课程板块"></select>
     <label><input type="checkbox" id="onlyPicks"> 仅看清单</label>
   </div>

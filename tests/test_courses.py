@@ -1080,6 +1080,11 @@ class LocalCatalogTests(unittest.TestCase):
                                  block='10', class_count=2, block_name='', course_codes='', group=''))
                 self.assertTrue(response.cache_control.no_store)
                 self.assertNotIn('Set-Cookie', response.headers)
+                row.update(class_count=1, classes=[dict(jxb_id='J', class_name='A',
+                           teacher='示例教师', time='星期一第1-2节', remaining=3, extra='private')])
+                path.write_text(json.dumps(dict(total=1, rows=[row])), encoding='utf-8')
+                self.assertEqual(client.get(url).json['rows'][0]['classes'], [
+                    dict(jxb_id='J', class_name='A', teacher='示例教师', time='星期一第1-2节')])
                 self.assertEqual(client.get(url, environ_base={'REMOTE_ADDR': '192.0.2.1'}).status_code, 403)
 
 

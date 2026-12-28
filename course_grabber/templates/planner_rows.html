@@ -21,7 +21,8 @@
       const group=typeof row.group==='string'?row.group:'';
       const class_count=classes.length||(Number.isInteger(row.class_count)&&row.class_count>0?row.class_count:null);
       rows.set(idOf(row),{course_id,name,block,block_name,course_codes,group,class_count,
-        classes:classes.map(({jxb_id,class_name})=>({jxb_id,class_name})),choices});
+        classes:classes.map(({jxb_id,class_name,teacher,time})=>({jxb_id,class_name,
+          teacher:typeof teacher==='string'?teacher:'',time:typeof time==='string'?time:''})),choices});
     }
     return rows;
   }
@@ -64,6 +65,25 @@
   const basket=el('pickList'),feedback=el('pickFeedback'),undo=el('undoPick');
   let expanded='',results=[],previous=null;
   const className=c=>c.class_name.trim()||c.jxb_id;
+  const starts=['08:00','08:50','09:50','10:40','11:30','13:30','14:20','15:20','16:10','18:30','19:20','20:10'];
+  const ends=['08:45','09:35','10:35','11:25','12:15','14:15','15:05','16:05','16:55','19:15','20:05','20:55'];
+  function classInfo(row,c){
+    const savedClass=term&&catalog.get(idOf(row))?.classes.find(x=>x.jxb_id===c.jxb_id);
+    const current=term&&selectionTermKey.startsWith(term.replace('-','|')+'|')&&
+      planningClasses.get(selectionTermKey+'|'+row.block+'|'+row.course_id)?.find(x=>x.jxb_id===c.jxb_id);
+    const teacher=String(current?.teacher||savedClass?.teacher||c.teacher||'').split(/[;；]/)
+      .map(t=>t.split('/')[1]||t).filter(Boolean).join('、');
+    const time=String(current?.time||savedClass?.time||c.time||'').replace(/<br\s*\/?>/gi,' · ')
+      .replace(/星期([一二三四五六日])第(\d+)(?:-(\d+))?节/g,(raw,day,start,end=start)=>
+        starts[start-1]&&ends[end-1]&&+end>=+start?
+          '周'+day+' '+start+(start===end?'':'–'+end)+' 节 · '+starts[start-1]+'–'+ends[end-1]+' ':raw)
+      .replace(/\{([^{}]+)\}/g,'（$1）');
+    const name=className(c),number=name.match(/^\(\d{4}-\d{4}-\d+\)-.+-(\d+)$/)?.[1];
+    const label=number?'教学班 '+number:name;
+    return '<span class="pick-info"><strong>'+esc(label)+(teacher?' · '+esc(teacher):time?' · 教师待补':'')+'</strong>'+
+      '<span>'+esc(time||(teacher?'时间待补':'教师、时间待补'))+'</span>'+
+      (number?'<small>'+esc(name)+'</small>':'')+'</span>';
+  }
   function describe(row,cid){
     if(cid==null)return row.name;
     const name=className(row.classes.find(c=>c.jxb_id===cid));
@@ -79,8 +99,8 @@
     if(missing)return '<p>清单中的班级与当前目录不一致。请先从清单移除该课程，再重新选班。</p>';
     return row.classes.map((c,i)=>{
       const rank=choices.indexOf(c.jxb_id)+1;
-      return '<button class="pick-choice" data-class="'+i+'" aria-pressed="'+!!rank+'"><span>'+esc(className(c))+
-        '</span><b>'+(rank?'✓ 优先 '+rank:choices.length?'加为备选':'选这个班')+'</b></button>';
+      return '<button class="pick-choice" data-class="'+i+'" aria-pressed="'+!!rank+'">'+classInfo(row,c)+
+        '<b>'+(rank?(rank===1?'✓ 首选':'✓ 备选 '+(rank-1)):choices.length?'加为备选':'选这个班')+'</b></button>';
     }).join('');
   }
   function courseHeader(row,open){
@@ -122,7 +142,8 @@
     }
     const kw=query.value.trim().toLowerCase();
     results=rows.filter(x=>(!block.value||block.value===x.block)&&
-      [x.name,x.course_codes,x.course_id,x.group].some(s=>s.toLowerCase().includes(kw)));
+      ([x.name,x.course_codes,x.course_id,x.group].some(s=>s.toLowerCase().includes(kw))||
+        x.classes.some(c=>c.teacher.toLowerCase().includes(kw))));
     const target=focusId?results.findIndex(x=>idOf(x)===focusId):-1;
     const limit=reset||!updateBasket?batch:shown;
     list.replaceChildren();
@@ -140,9 +161,9 @@
     basket.innerHTML=rows.map((x,i)=>{
       const classes=x.choices.map((cid,j)=>{
         const c=x.classes.find(c=>c.jxb_id===cid);
-        return '<li><span>'+esc(className(c))+'</span><div>'+
+        return '<li>'+classInfo(x,c)+'<div>'+
           (j?'<button data-first="'+j+'">设为首选</button>':'')+
-          '<button data-unpick="'+j+'" aria-label="移除 '+esc(className(c))+'">移除</button></div></li>';
+        '<button data-unpick="'+j+'" aria-label="移除 '+esc(className(c))+'">移除</button></div></li>';
       }).join('');
       return '<article class="pick-entry" data-entry="'+i+'"><strong>'+esc(x.name)+'</strong>'+
         '<button class="pick-remove" aria-label="移除课程 '+esc(x.name)+'">移除整门</button>'+
