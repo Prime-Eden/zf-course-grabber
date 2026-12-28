@@ -46,7 +46,14 @@
   .week-tools [data-zoom]{display:block}
   .week-tools{gap:4px}
 }
-.week-changes{color:var(--brand);font-size:12px;background:var(--brand-soft);margin-bottom:6px}
+.week-modes{display:flex;gap:2px;background:var(--raised);padding:3px;border-radius:10px}
+.week-modes button{background:transparent;border:0;border-radius:8px;color:var(--text-2);margin:0;min-height:32px}
+.week-modes button[aria-pressed=true]{background:var(--surface);box-shadow:0 1px 4px #1723381f;color:var(--brand);font-weight:600}
+.week-tools select{font-size:12px;min-height:36px;width:auto}
+.week-tools [data-count]{margin-left:auto}
+.week-tools [data-clear]{margin:0}
+.week-summary{color:var(--text-2);font:12px/1.5 var(--font);margin-bottom:6px}
+.week-grid .event.occasional:not([aria-pressed=true]){background:var(--raised);border-left-style:dashed}
 </style>
 <script>
 const heldSlots=new Set();
@@ -146,59 +153,57 @@ function explicitWeeks(raw){
   }
   return parsed?[...weeks].sort((a,b)=>a-b):[];
 }
-// 同一课程在常规时段恰好缺一周，且该周出现等长的另一时段，才从常规视图折叠。
-function weekExceptions(events){
-  const groups=new Map(),exceptions=new Set();
+// 只改变展示。预览和冲突判断始终使用完整的 xkEvents。
+const regularWeeks=4;
+function weekView(events,mode){
+  const records=[],groups=new Map(),visible=new Set(),occasional=new Set();
+  let lastWeek=0,unknown=0;
   for(const course of events){
-    if(!course.course_id&&!course.name)continue;
-    const key=JSON.stringify([course.course_id||course.name,course.class_id||course.teacher||'']);
-    if(!groups.has(key))groups.set(key,new Map());
-    const slots=groups.get(key);
     for(const t of course.times){
       const weeks=explicitWeeks(t.weeks_str||course.weeks);
-      if(!weeks.length||t.period_start<1||t.period_end>12)continue;
-      const slot=[t.day,t.period_start,t.period_end].join('-');
-      if(!slots.has(slot))slots.set(slot,{weeks:new Set(),times:[],length:t.period_end-t.period_start+1});
-      const s=slots.get(slot);
-      weeks.forEach(n=>s.weeks.add(n));
-      s.times.push(t);
+      const name=String(course.name||'').replace(/^【调】\s*/,'');
+      const key=JSON.stringify([course.course_id||name,course.class_id||'',t.day,t.period_start,t.period_end]);
+      if(!groups.has(key))groups.set(key,new Set());
+      const total=groups.get(key);
+      for(const n of weeks){total.add(n);lastWeek=Math.max(lastWeek,n)}
+      records.push({t,weeks,total});
     }
   }
-  for(const slots of groups.values()){
-    for(const item of slots.values()){
-      if(item.weeks.size!==1||item.times.length!==1)continue;
-      const [week]=item.weeks;
-      for(const normal of slots.values()){
-        if(normal.length!==item.length||normal.weeks.size<4||normal.weeks.has(week))continue;
-        if(Math.max(...normal.weeks)-Math.min(...normal.weeks)===normal.weeks.size&&
-           normal.weeks.has(week-1)&&normal.weeks.has(week+1)){
-          exceptions.add(item.times[0]);
-          break;
-        }
-      }
-    }
+  for(const {t,weeks,total} of records){
+    if(!weeks.length)unknown++;
+    else if(total.size<regularWeeks)occasional.add(t);
+    if(!weeks.length||mode==='all'||(mode==='regular'?total.size>=regularWeeks:weeks.includes(+mode)))visible.add(t);
   }
-  return exceptions;
+  return {visible,occasional,lastWeek,unknown};
 }
-function renderXkMini(showChanges=false){
+function renderXkMini(mode='regular'){
   if(!xkLoaded)return;
   const table=document.getElementById('xkMiniTable');
   const days=[...'一二三四五六日'];
   const cells=Array.from({length:7},()=>Array.from({length:12},()=>new Set()));
   const unscheduled=[];
-  const changes=weekExceptions(xkEvents);
+  const {visible,occasional,lastWeek,unknown}=weekView(xkEvents,mode);
   xkEvents.forEach((course,index)=>{
     if(!course.times.length||course.times.some(t=>t.period_start<1||t.period_end>12))unscheduled.push(index);
     for(const t of course.times){
-      if(!showChanges&&changes.has(t))continue;
+      if(!visible.has(t))continue;
       for(let p=Math.max(1,t.period_start);p<=Math.min(12,t.period_end);p++)cells[t.day-1][p-1].add(index);
     }
   });
   const tones=['brand','violet','warn','ok','info'];
-  let html='<div class="week-tools">点空格预留 <b data-count role="status" aria-live="polite"></b><button data-clear>清空预留</button><button data-zoom aria-pressed="false">放大</button></div>';
-  if(changes.size)html+='<button class="week-changes" aria-pressed="'+showChanges+'">'+
-    (showChanges?'收起单次变动':'查看 '+changes.size+' 处单次变动')+' · 仍计入冲突检查</button>';
-  html+='<div class="week-scroll" tabindex="0" role="region" aria-label="整学期课表，可横向滚动；点击课程查看完整信息"><div class="week-grid"><span>节</span>'+days.map(day=>'<span>周'+day+'</span>').join('');
+  let html='<div class="week-tools"><div class="week-modes" role="group" aria-label="课表视图">'+
+    '<button data-mode="regular" aria-pressed="'+(mode==='regular')+'">常规周</button>'+
+    '<button data-mode="all" aria-pressed="'+(mode==='all')+'">全部安排</button></div>';
+  if(lastWeek){
+    html+='<select data-week aria-label="查看指定教学周"><option value="" disabled>按周查看</option>';
+    for(let n=1;n<=lastWeek;n++)html+='<option value="'+n+'"'+(+mode===n?' selected':'')+'>第 '+n+' 周</option>';
+    html+='</select>';
+  }
+  html+='<b data-count role="status" aria-live="polite"></b><button data-clear>清空预留</button><button data-zoom aria-pressed="false">放大</button></div>';
+  const summary=mode==='regular'?(occasional.size?'已收起 '+occasional.size+' 个只上 1–'+(regularWeeks-1)+' 周的时段，点「全部安排」查看':'显示同一时段累计上课满 '+regularWeeks+' 周的课程'):
+    mode==='all'?'整学期安排，虚线表示只上 1–'+(regularWeeks-1)+' 周':'第 '+mode+' 周的安排';
+  html+='<div class="week-summary">'+summary+'。'+(unknown?'周次不明的安排仍显示。':'')+'</div>';
+  html+='<div class="week-scroll" tabindex="0" role="region" aria-label="周课表，可横向滚动；点击课程查看完整信息"><div class="week-grid"><span>节</span>'+days.map(day=>'<span>周'+day+'</span>').join('');
   for(let p=1;p<=12;p++)html+='<span style="grid-area:'+(p+1)+'/1">'+p+'</span>';
   cells.forEach((day,d)=>{
     for(let i=0;i<12;i++){
@@ -213,28 +218,39 @@ function renderXkMini(showChanges=false){
       while(end<12&&day[end].size===ids.length&&ids.every(id=>day[end].has(id)))end++;
       html+='<div class="courses" style="'+place+'/span '+(end-i)+'">'+ids.map(id=>{
         const course=xkEvents[id];
-        const weeks=course.times.filter(t=>(showChanges||!changes.has(t))&&t.day===d+1&&t.period_start<=end&&t.period_end>i).map(t=>t.weeks_str).filter(Boolean);
-        return '<button class="event" style="--tone:var(--'+tones[id%tones.length]+')" data-event="'+id+'" aria-pressed="'+(xkSel===id)+'" aria-label="'+esc(course.name+'，'+course.time+'，查看详情')+'" title="'+esc(course.name+' '+course.time)+'"><span class="event-name">'+esc(course.name)+'</span>'+
-          (ids.length>1?'<span class="weeks">'+esc(weeks.join('、')||course.weeks||'周次待查')+'</span>':'')+
+        const times=course.times.filter(t=>visible.has(t)&&t.day===d+1&&t.period_start<=end&&t.period_end>i);
+        const rare=mode==='all'&&times.every(t=>occasional.has(t));
+        const weeks=times.map(t=>t.weeks_str||course.weeks).filter(Boolean).join('、');
+        return '<button class="event'+(rare?' occasional':'')+'" style="--tone:var(--'+tones[id%tones.length]+')" data-event="'+id+'" aria-pressed="'+(xkSel===id)+'" aria-label="'+esc(course.name+'，'+course.time+'，查看详情')+'" title="'+esc(course.name+' '+course.time)+'"><span class="event-name">'+esc(course.name)+'</span>'+
+          (ids.length>1||rare||!weeks||/[单双]/.test(weeks)?'<span class="weeks">'+esc(weeks||'周次待查')+'</span>':'')+
           (end-i>=2&&ids.length===1?'<small>'+esc(course.place)+'</small>':'')+'</button>';
       }).join('')+'</div>';
       i=end-1;
     }
   });
-  html+='</div></div><div class="week-note">显示整学期课程。预留仅在本页提示，不阻止选课。';
+  html+='</div></div><div class="week-note">点空格预留时间。冲突检查仍用整学期安排，预留仅作提示。';
   if(unscheduled.length)html+=' 时间待核对：'+unscheduled.map(i=>'<button data-event="'+i+'">'+esc(xkEvents[i].name)+'</button>').join('');
   table.innerHTML=html+'</div>';
-  document.getElementById('weekStatus').textContent=xkEvents.length+(entryBlock?' 个时段':' 门');
+  document.getElementById('weekStatus').textContent=visible.size+' 个时段';
+  const picker=table.querySelector('[data-week]');
+  if(picker){
+    picker.value=+mode?String(mode):'';
+    picker.onchange=()=>switchView(picker.value,'[data-week]');
+  }
+  function switchView(next,selector){
+    const scroll=table.querySelector('.week-scroll');
+    const zoom=scroll.classList.contains('zoomed'),left=scroll.scrollLeft;
+    xkClearDetail();
+    renderXkMini(next);
+    if(zoom)table.querySelector('[data-zoom]').click();
+    table.querySelector('.week-scroll').scrollLeft=left;
+    table.querySelector(selector).focus({preventScroll:true});
+  }
   table.onclick=e=>{
     const button=e.target.closest('button');
     if(!button)return;
-    if(button.matches('.week-changes')){
-      const scroll=table.querySelector('.week-scroll');
-      const zoom=scroll.classList.contains('zoomed'),left=scroll.scrollLeft;
-      renderXkMini(!showChanges);
-      if(zoom)table.querySelector('[data-zoom]').click();
-      table.querySelector('.week-scroll').scrollLeft=left;
-      table.querySelector('.week-changes').focus({preventScroll:true});
+    if(button.hasAttribute('data-mode')){
+      if(button.dataset.mode!==mode)switchView(button.dataset.mode,'[data-mode="'+button.dataset.mode+'"]');
       return;
     }
     if(button.hasAttribute('data-zoom')){
