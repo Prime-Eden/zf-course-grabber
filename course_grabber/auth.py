@@ -637,19 +637,45 @@ class JW_Session:
                     }''')
                     failure = '等待课表页完成初始化失败，请在教务官网查看课表。[KB02]'
                     page.wait_for_function('() => window.jQuery && jQuery.active === 0')
-                    # Remove the previous grid so a failed refresh cannot look successful.
-                    failure = '未能清除旧课表，已停止查询以免显示错误学期。[KB03]'
-                    page.locator('table').evaluate_all(
-                        '(tables) => tables.filter(t => t.innerText.includes("星期一") && t.innerText.includes("星期日"))'
-                        '.forEach(t => t.remove())')
+                    # The page can reuse its table. Keep the render target and reject stale rows.
+                    failure = '无法记录查询前的课表状态，请在官网核对。[KB04]'
+                    before = page.evaluate_handle('''() => {
+                        const cells = new WeakMap();
+                        for (const table of document.getElementsByTagName("table"))
+                            for (const row of table.rows)
+                                for (const cell of row.cells) cells.set(cell, cell.textContent);
+                        return cells;
+                    }''')
                     failure = '未能调用教务页面的课表查询功能，页面可能已变更，请先在官网查询。'
                     page.evaluate('cxKbContent(paramMap(),xszd)')
                     failure = '教务页面未完成课表加载，请在官网核对所选学期。'
                     page.wait_for_function('() => jQuery.active === 0')
                     if 'login_slogin' in page.url or _message_signal(page.content()) == 'session':
                         raise ScheduleError('登录已失效，请重新登录', code='session')
-                    return page.locator('table').evaluate_all(
-                        '(tables) => tables.map(t => Array.from(t.rows, r => Array.from(r.cells, c => c.innerText.trim())))')
+                    failure = '未能核对新课表，请在官网查看所选学期。[KB05]'
+                    tables = page.evaluate('''([before, year, term]) => {
+                        if (document.getElementById("xnm")?.value !== year ||
+                            document.getElementById("xqm")?.value !== term) return null;
+                        const fresh = [];
+                        for (const table of document.getElementsByTagName("table")) {
+                            const rows = Array.from(table.rows);
+                            const header = rows.slice(0, 2).findIndex(row =>
+                                row.textContent.includes("星期一") && row.textContent.includes("星期日"));
+                            if (header < 0) continue;
+                            const body = rows.slice(header + 1);
+                            const days = body.flatMap(row => Array.from(row.cells).slice(-7));
+                            const unchanged = c => before.get(c) === c.textContent;
+                            if (days.every(unchanged) || days.some(c =>
+                                unchanged(c) && c.textContent.trim() && c.textContent.trim() !== "无")) continue;
+                            fresh.push(rows.map(row => Array.from(row.cells, c => c.innerText.trim())));
+                        }
+                        return fresh;
+                    }''', [before, year, term])
+                    if tables is None:
+                        raise ScheduleError('教务页面的学期已变化，请重新选择学期。')
+                    if not tables:
+                        raise ScheduleError('未检测到所选学期的新课表，请在官网核对。[KB06]')
+                    return tables
                 finally:
                     browser.close()
         except ScheduleError:

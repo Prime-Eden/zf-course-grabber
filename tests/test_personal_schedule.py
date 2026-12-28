@@ -69,7 +69,7 @@ class PersonalScheduleTests(unittest.TestCase):
         page.url = BASE_URL + '/kbcx/xskbcx_cxXskbcxIndex.html'
         page.goto.return_value.status = 200
         page.content.return_value = '<html>合成课表</html>'
-        page.locator.return_value.evaluate_all.return_value = [TABLE]
+        page.evaluate.return_value = [TABLE]
         module = SimpleNamespace(sync_playwright=Mock())
         module.sync_playwright.return_value.__enter__ = Mock(return_value=driver)
         module.sync_playwright.return_value.__exit__ = Mock(return_value=False)
@@ -79,11 +79,17 @@ class PersonalScheduleTests(unittest.TestCase):
             page.select_option.assert_any_call('#xqm', '3', force=True)
             page.evaluate.assert_any_call('cxKbContent(paramMap(),xszd)')
             browser.close.assert_called_once()
+            for value, reason in ((None, '学期已变化'), ([], 'KB06')):
+                page.evaluate.return_value = value
+                with self.assertRaises(ScheduleError) as caught:
+                    self.jw.get_schedule('2026', '3')
+                self.assertIn(reason, str(caught.exception))
             for method, preceding, reason in (
                     (page.select_option, 1, '学期'),
                     (page.evaluate, 0, 'KB01'),
                     (page.wait_for_function, 0, 'KB02'),
-                    (page.locator.return_value.evaluate_all, 0, 'KB03'),
+                    (page.evaluate_handle, 0, 'KB04'),
+                    (page.evaluate, 2, 'KB05'),
                     (page.evaluate, 1, '课表查询功能')):
                 with self.subTest(reason=reason):
                     method.side_effect = [None] * preceding + [RuntimeError('private browser details')]
