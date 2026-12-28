@@ -5,15 +5,23 @@
 .week-tools [data-zoom]{display:none;margin-left:0}
 .week-scroll{overflow-x:auto;overscroll-behavior-x:contain;border-radius:6px;scrollbar-width:thin}
 .week-scroll:focus-visible{outline:2px solid var(--brand);outline-offset:3px}
-.week-grid{display:grid;grid-template-columns:28px repeat(7,minmax(0,1fr));grid-auto-rows:minmax(36px,auto);gap:3px;font-family:var(--font)}
+.week-grid{--week-gap:3px;display:grid;grid-template-columns:28px repeat(7,minmax(0,1fr));grid-template-rows:30px repeat(12,52px);gap:var(--week-gap);font-family:var(--font)}
 .week-grid>*{display:flex;align-items:center;justify-content:center;min-width:0}
 .week-grid>span{color:var(--text-2);font:11px/1.5 var(--mono);font-variant-numeric:tabular-nums}
 .week-grid .slot{position:relative;background:var(--raised);border-radius:5px;border:1px solid transparent;min-width:0;padding:0;min-height:36px;touch-action:manipulation;color:var(--text-2);font:11px var(--font)}
 .week-grid .slot[aria-pressed=true]{background:repeating-linear-gradient(-45deg,var(--surface) 0 4px,var(--brand-soft) 4px 8px);border-color:var(--brand);color:var(--brand)}
-.week-grid .courses{flex-direction:column;align-items:stretch;gap:3px;min-width:0}
-.week-grid .event{flex:1;min-width:0;max-width:100%;overflow:hidden;text-align:left;font:13px/1.4 var(--font);padding:6px 5px;border:1px solid transparent;border-radius:5px;color:var(--text);background:color-mix(in srgb,var(--tone) 15%,var(--surface));border-left:3px solid var(--tone);touch-action:manipulation}
+.week-grid .slot.pair-start{border-radius:5px 5px 0 0;box-shadow:0 var(--week-gap) var(--raised)}
+.week-grid .slot.pair-end{border-radius:0 0 5px 5px}
+.week-grid .slot.pair-end[aria-pressed=false]{border-top-color:var(--border)}
+.week-grid .courses{flex-direction:column;align-items:stretch;justify-content:flex-start;gap:var(--week-gap);min-height:0;overflow-y:auto;scrollbar-width:thin}
+.week-grid .event{flex:1;min-width:0;min-height:46px;max-width:100%;container-type:size;overflow:hidden;text-align:left;font:13px/1.4 var(--font);padding:3px 5px;border:1px solid transparent;border-radius:5px;color:var(--text);background:color-mix(in srgb,var(--tone) 15%,var(--surface));border-left:3px solid var(--tone);touch-action:manipulation}
 .week-grid .event-name{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden;overflow-wrap:anywhere;line-height:1.45;max-height:2.9em;font-weight:500;color:inherit}
 .week-grid .event small,.week-grid .event .weeks{display:block;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;font-size:11px;line-height:1.5;color:var(--text-2);margin-top:3px}
+@container (height < 60px){
+  .week-grid .event:has(.weeks) .event-name{-webkit-line-clamp:1}
+  .week-grid .event .weeks{margin-top:0;white-space:nowrap}
+  .week-grid .event small{display:none}
+}
 .week-grid .event[aria-pressed=true]{border-color:var(--brand);background:var(--brand-soft);box-shadow:inset 0 0 0 1px var(--brand)}
 .week-grid :is(.event,.slot):focus-visible,.week-tools button:focus-visible,.week-note button:focus-visible{outline:2px solid var(--brand);outline-offset:2px;z-index:1}
 .week-grid :is(.event,.slot):active{filter:brightness(.94)}
@@ -33,12 +41,12 @@
 }
 @media(prefers-reduced-motion:no-preference){.week-grid :is(.event,.slot){transition:background-color .14s,border-color .14s,box-shadow .14s}}
 @media(max-width:600px){
-  .week-grid{grid-template-columns:20px repeat(7,minmax(0,1fr));grid-auto-rows:minmax(40px,auto);gap:2px}
+  .week-grid{--week-gap:2px;grid-template-columns:20px repeat(7,minmax(0,1fr))}
   .week-scroll.zoomed .week-grid{min-width:640px}
   .week-scroll:not(.zoomed) .event{padding:3px 1px;font-size:12px;text-align:center;border-left-width:2px}
   .week-scroll:not(.zoomed) .event-name{text-wrap:balance}
   .week-scroll:not(.zoomed) .event small{display:none}
-  .week-scroll:not(.zoomed) .event .weeks{white-space:normal;overflow-wrap:anywhere;font-size:10px;max-height:3em}
+  .week-scroll:not(.zoomed) .event .weeks{font-size:10px}
   .week-grid>span:first-child,.week-grid>span[style]{position:sticky;left:0;z-index:2;background:var(--surface)}
   .week-scroll.zoomed:before{content:"左右滑动查看整周";font-size:11px;color:var(--text-2);position:sticky;left:0}
   .week-grid .slot{min-height:40px}
@@ -205,12 +213,14 @@ function renderXkMini(mode='regular'){
   html+='<div class="week-summary">'+summary+'。'+(unknown?'周次不明的安排仍显示。':'')+'</div>';
   html+='<div class="week-scroll" tabindex="0" role="region" aria-label="周课表，可横向滚动；点击课程查看完整信息"><div class="week-grid"><span>节</span>'+days.map(day=>'<span>周'+day+'</span>').join('');
   for(let p=1;p<=12;p++)html+='<span style="grid-area:'+(p+1)+'/1">'+p+'</span>';
+  const pairStarts=[1,3,6,8,10];
   cells.forEach((day,d)=>{
     for(let i=0;i<12;i++){
       const ids=[...day[i]];
       const place='grid-area:'+(i+2)+'/'+(d+2);
       if(!ids.length){
-        html+='<button class="slot" style="'+place+'" data-slot="'+slotKey(d+1,i+1)+'" aria-label="预留周'+days[d]+'第'+(i+1)+'节"></button>';
+        const pair=pairStarts.includes(i+1)&&!day[i+1].size?' pair-start':pairStarts.includes(i)&&!day[i-1].size?' pair-end':'';
+        html+='<button class="slot'+pair+'" style="'+place+'" data-slot="'+slotKey(d+1,i+1)+'" aria-label="预留周'+days[d]+'第'+(i+1)+'节"></button>';
         continue;
       }
       // 仅合并课程集合完全相同的相邻格，保留不同周次在同一节的所有课程。
