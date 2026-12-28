@@ -424,9 +424,10 @@ input[type=checkbox],input[type=radio]{accent-color:var(--brand)}
   </form>
 </dialog>
 <dialog id="commands" aria-label="快速操作">
-  <label><svg class="ui-icon" aria-hidden="true"><use href="#ui-search"/></svg><input type="search" aria-label="查找操作" placeholder="查找页面或操作" autofocus><kbd>Esc</kbd></label>
-  <div class="commands-list"></div>
-  <footer>↑ ↓ 选择　 Enter 执行　 Esc 关闭</footer>
+  <label><svg class="ui-icon" aria-hidden="true"><use href="#ui-search"/></svg><input type="text" role="combobox" aria-expanded="true" aria-controls="commandList" aria-autocomplete="list" aria-label="查找操作" placeholder="搜索操作，例如「课表」或「选班」" autocomplete="off" autofocus></label>
+  <button class="cmd-close" aria-label="关闭快速操作" onclick="commands.close()">Esc</button>
+  <div id="commandList" class="commands-list" role="listbox" aria-label="匹配的操作"></div>
+  <footer><span id="commandCount" role="status"></span><span><kbd>↑</kbd> <kbd>↓</kbd> 选择　<kbd>Enter</kbd> 执行</span></footer>
 </dialog>
 <section id="loginSec" class="login-card" aria-labelledby="loginTitle">
   <div class="login-brand"><strong class="wordmark"><svg width="28" height="24" viewBox="0 0 28 24" aria-hidden="true"><path fill="currentColor" d="M0 22 5 3l11-2-5 18z"/><path fill="currentColor" opacity=".7" d="M12 19 17 5l11-3-5 15z"/></svg>课序</strong><button class="theme-switch" title="切换深浅主题" aria-label="切换深浅主题" onclick="changeTheme()"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><circle cx="12" cy="12" r="9"/><path fill="currentColor" d="M12 3a9 9 0 0 1 0 18Z"/></svg></button></div>
@@ -662,7 +663,14 @@ input[type=checkbox],input[type=radio]{accent-color:var(--brand)}
 </div>
 
 <script>
-
+{% include 'vendor/toastify-js-1.12.0.js' %}
+const scoreCommand=(()=>{
+  const module={exports:{}};
+  {% include 'vendor/command-score-0.1.2.js' %}
+  return module.exports;
+})();
+</script>
+<script>
 let loggedIn=false,monitoring=false,activePage='xk',activeKklxdm='',tasks=[],categories=[],pollTimer=null;
 /* 搜索分页状态（自研分页：教务不回真实总数，后端聚合后本地切片）*/
 let searchPage=1,searchPageSize=10,riskAccepted=false;
@@ -917,16 +925,25 @@ function foldRail(){
   button.setAttribute('aria-label',compact?'展开侧栏':'收起侧栏');
 }
 
+function monitorCounts(items){
+  const active=items.filter(t=>t.status==='running');
+  const waiting=active.filter(t=>t.waiting_phase).length;
+  return {waiting,running:active.length-waiting};
+}
+function monitorSummary(){
+  const {waiting,running}=monitorCounts(tasks);
+  return [waiting&&waiting+' 等待开放',running&&running+' 监控中'].filter(Boolean).join(' · ')||'0 监控中';
+}
 function renderWorkspaceStatus(){
   const count=tasks.length;
   const completed=tasks.filter(task=>task.status==='success').length;
-  const active=tasks.filter(task=>task.status==='running').length;
+  const summary=monitorSummary();
   document.getElementById('planRatio').textContent=completed+' / '+count;
   document.getElementById('planProgress').style.transform='scaleX('+(count?completed/count:0)+')';
-  document.getElementById('planCaption').textContent=count?'已选上 '+completed+' 门 · 监控 '+active+' 门':'尚未添加课程';
+  document.getElementById('planCaption').textContent=count?'已选上 '+completed+' 门':'尚未添加课程';
   const status=document.getElementById('workspaceState');
   status.dataset.state=syncFailed?'error':monitoring?'running':'idle';
-  status.textContent=syncFailed?'同步失败 · 显示上次状态':starting?'启动中…':monitoring?'监控中 · '+active+' 门':'监控未启动';
+  status.textContent=syncFailed?'同步失败 · 显示上次状态':starting?'启动中…':monitoring?summary:'监控未启动';
 }
 
 const commands=document.getElementById('commands');
@@ -934,36 +951,64 @@ const commandSearch=commands.querySelector('input');
 const commandList=commands.querySelector('.commands-list');
 const shortcuts=[
   ['搜索课程','search',()=>{
+    if(entryBlock){document.getElementById('openPlannerMain').click();return}
     if(activePage!=='xk')navTo('xk');
     if(workspace.dataset.view==='monitor')setView('arrange');
     const search=document.getElementById('searchKw');
     if(search.disabled){document.querySelector('#searchRes button')?.focus();return}
     search.focus();
     search.select();
-  }],
-  ['离线挑课','list',()=>document.getElementById('openPlanner').click()],
-  ['进入 Focus','pulse',()=>openFocus()],
+  },'选课','课程库 查课 搜课'],
+  ['离线挑课','list',()=>document.getElementById('openPlannerMain').click(),'选课','选班 预备计划 导入 收藏'],
+  ['选课任务','tasks',()=>{
+    if(activePage!=='xk')navTo('xk',false);
+    if(workspace.dataset.view==='arrange')setView('overview');
+    document.getElementById('taskPanel').scrollIntoView({block:'nearest'});
+    const phase=document.querySelector('#targetPhase :checked')||phaseOptions[0];
+    if(!monitoring&&!phase.disabled)phase.focus({preventScroll:true});
+  },'选课','启动 阶段 停止 计划 监控'],
+  ['进入 Focus','pulse',()=>openFocus(),'视图','专注'],
   ...Array.from(viewButtons,b=>['工作台 · '+b.textContent,'grid',()=>{
     if(activePage!=='xk')navTo('xk');
     setView(b.dataset.view);
-  }]),
-  ['我的课表','calendar',()=>navTo('kbcx')],
-  ['成绩查询','score',()=>navTo('cj')],
-  ['考试安排','exam',()=>navTo('ks')],
-  ['显示设置','tune',()=>document.getElementById('displayOptions').showModal()],
-  ['切换深浅主题','layers',changeTheme]
+  },'视图']),
+  ['我的课表','calendar',()=>navTo('kbcx'),'教务','常规周 周次 时间表'],
+  ['成绩查询','score',()=>navTo('cj'),'教务','分数 绩点'],
+  ['考试安排','exam',()=>navTo('ks'),'教务','考场'],
+  ['显示设置','tune',()=>document.getElementById('displayOptions').showModal(),'偏好','监视项 导览'],
+  ['切换深浅主题','layers',changeTheme,'偏好','亮色 暗色 夜间 深色 浅色']
 ];
+function selectCommand(option,scroll=false){
+  commandList.querySelector('[aria-selected=true]')?.setAttribute('aria-selected','false');
+  if(!option){commandSearch.removeAttribute('aria-activedescendant');return}
+  option.setAttribute('aria-selected','true');
+  commandSearch.setAttribute('aria-activedescendant',option.id);
+  if(scroll)option.scrollIntoView({block:'nearest'});
+}
 function showCommands(){
-  const keyword=commandSearch.value.trim().toLowerCase();
+  const keyword=commandSearch.value.replace(/\s+/g,'');
+  const matches=shortcuts.map(item=>{
+    const [name,,,group,aliases='']=item;
+    const score=keyword?Math.max(scoreCommand(name,keyword),...aliases.split(' ').map(a=>scoreCommand(a,keyword)*.8),scoreCommand(group,keyword)*.6):1;
+    return {item,score};
+  }).filter(m=>m.score>0).sort((a,b)=>b.score-a.score);
   commandList.replaceChildren();
-  for(const [name,icon,run] of shortcuts){
-    if(!name.toLowerCase().includes(keyword))continue;
-    const action=document.createElement('button');
-    action.innerHTML='<svg class="ui-icon" aria-hidden="true"><use href="#ui-'+icon+'"/></svg>'+esc(name);
+  for(const [i,{item:[name,icon,run,group]}] of matches.entries()){
+    const action=document.createElement('div');
+    action.id='command-'+i;
+    action.setAttribute('role','option');
+    action.setAttribute('aria-selected','false');
+    const label=entryBlock&&icon==='search'?'搜索课程 · 离线目录':name;
+    action.innerHTML='<svg class="ui-icon" aria-hidden="true"><use href="#ui-'+icon+'"/></svg>'+esc(label)+'<small>'+group+'</small>';
+    action.onpointermove=e=>{if(e.pointerType==='mouse'&&action.getAttribute('aria-selected')!=='true')selectCommand(action)};
+    action.onmousedown=e=>e.preventDefault();
     action.onclick=()=>{commands.close();run()};
     commandList.append(action);
   }
-  if(!commandList.childElementCount)commandList.textContent='没有匹配的操作';
+  commandList.scrollTop=0;
+  selectCommand(commandList.firstElementChild);
+  document.getElementById('commandCount').textContent=matches.length+' 项操作';
+  if(!matches.length)commandList.textContent='未找到操作，试试「课表」「选班」或「成绩」';
 }
 function openCommands(){
   commandSearch.value='';
@@ -972,18 +1017,17 @@ function openCommands(){
 }
 commandSearch.oninput=showCommands;
 commands.onkeydown=event=>{
-  if(event.isComposing)return;
-  if(event.key==='Enter'&&event.target===commandSearch){
+  if(event.isComposing||event.target!==commandSearch)return;
+  const active=commandList.querySelector('[aria-selected=true]');
+  if(event.key==='Enter'){
     event.preventDefault();
-    commandList.firstElementChild?.click();
+    active?.click();
     return;
   }
-  if(!['ArrowUp','ArrowDown'].includes(event.key))return;
+  if(!active||!['ArrowUp','ArrowDown'].includes(event.key))return;
   event.preventDefault();
-  const down=event.key==='ArrowDown';
-  const buttons=[commandSearch,...commandList.children];
-  const index=buttons.indexOf(document.activeElement);
-  buttons[(index+(down?1:-1)+buttons.length)%buttons.length].focus();
+  selectCommand(event.key==='ArrowDown'?active.nextElementSibling||commandList.firstElementChild:
+    active.previousElementSibling||commandList.lastElementChild,true);
 };
 document.addEventListener('keydown',event=>{
   if(!loggedIn||event.isComposing||event.repeat||document.querySelector('dialog[open]'))return;
@@ -1322,8 +1366,8 @@ async function addPlanItem(course_id,course_name,kklxdm,choice){
     const d=await taskPost('tasks/add',{course_id,course_name,kklxdm,...choice,...selectionPayload()});
     if(!d.ok)throw Error(d.message||'加入失败');
     await refreshTasks(true);rerenderResults();
-    logAdd(course_name+' 已加入计划');
-  }catch(e){alert(e.message)}
+    if(!syncFailed)planNotice(course_name+' 已加入计划');
+  }catch(e){planNotice(e.message,true)}
 }
 
 async function removeTask(id){
@@ -1332,8 +1376,8 @@ async function removeTask(id){
     const d=await taskPost('tasks/remove',{course_id:id});
     if(!d.ok)throw Error('移除失败');
     await refreshTasks(true);rerenderResults();
-    logAdd(name+' 已移出计划');
-  }catch(e){alert(e.message)}
+    if(!syncFailed)planNotice(name+' 已移出计划');
+  }catch(e){planNotice(e.message,true)}
 }
 
 function planKey(d){
@@ -1349,8 +1393,9 @@ async function restorePlan(){
     if(!confirm('用本学期保存的计划替换当前队列？会恢复各门课的监控间隔，启动仍需手动确认。'))return;
     const result=await taskPost('tasks/restore',{...plan,generation:d.term.generation});
     if(!result.ok)throw Error(result.message);
-    await refreshTasks();rerenderResults();logAdd(result.message);
-  }catch(e){alert(e.message)}
+    await refreshTasks();rerenderResults();
+    if(!syncFailed)planNotice(result.message);
+  }catch(e){planNotice(e.message,true)}
 }
 
 let displayedPlan=null,syncFailed=false,lastSync=null,taskRequest=null;
@@ -1426,8 +1471,7 @@ function taskState(t){
 }
 function renderTasks(){
   const c=document.getElementById('taskList');
-  const waiting=tasks.filter(t=>t.waiting_phase).length;
-  document.getElementById('taskCount').textContent=tasks.length+' 门 · '+(waiting?waiting+' 等待开放':tasks.filter(t=>t.status==='running').length+' 监控中');
+  document.getElementById('taskCount').textContent=tasks.length+' 门 · '+monitorSummary();
   if(!tasks.length){lastTaskMarkup=null;c.innerHTML='<div class="empty">从课程库选班，或恢复本学期计划</div>';return}
   const labels={running:'监控中',success:'已选上',idle:'待启动',stopped:'已停止',failed:'未成功'};
   const html=tasks.map(t=>{
@@ -1435,7 +1479,7 @@ function renderTasks(){
     const tid=esc(t.task_id||t.course_id);
     const logs=(t.log||[]).slice(-60).map(esc).join('\n');
     return '<article class="task-item"><div><b>'+esc(t.course_name||'未命名课程')+'</b>'+
-      '<span class="task-state '+esc(t.status)+'">'+esc(taskState(t)||labels[t.status]||t.status)+'</span>'+
+      '<span class="task-state '+(t.waiting_phase?'waiting':esc(t.status))+'">'+esc(taskState(t)||labels[t.status]||t.status)+'</span>'+
       '<div class="task-fields">'+
       (t.group_id?'<small>组 '+esc(t.group_id)+' · 已选 '+tasks.filter(x=>x.group_id===t.group_id&&x.status==='success').length+' / '+esc(t.group_limit)+' · '+tasks.filter(x=>x.group_id===t.group_id).length+' 门候选</small>':'')+
       '<small data-field="choices">'+classScope(t)+'</small>'+
@@ -1462,6 +1506,16 @@ function renderTasks(){
     b.onclick=()=>removeTask(b.dataset.remove);
     if(b.dataset.remove===focusedRemove)b.focus({preventScroll:true});
   });
+}
+
+function planNotice(message,failed=false){
+  logAdd(message);
+  const toast=Toastify({
+    text:String(message),escapeMarkup:true,close:true,gravity:'bottom',position:'right',
+    duration:failed?6500:3200,offset:{y:38},className:failed?'plan-error':'plan-ok',
+    ariaLive:failed?'assertive':'polite'
+  }).showToast();
+  toast.toastElement.querySelector('button').setAttribute('aria-label','关闭提示');
 }
 
 function logAdd(msg){
@@ -1519,7 +1573,8 @@ async function startMon(){
     }
     if(!d.ok){if(d.error==='risk_not_accepted')riskAccepted=false;throw Error(d.message||'启动失败')}
     monitoring=true;
-    logAdd(d.message+'，目标第'+phase+'阶段');await refreshTasks();
+    await refreshTasks();
+    if(!syncFailed)planNotice('第'+phase+'阶段 · '+monitorSummary());
   }catch(e){
     error.textContent='启动未确认，请核对任务状态。'+e.message;
     logAdd(error.textContent);
@@ -1531,7 +1586,7 @@ async function stopMon(){
   try{
     const d=await taskPost('monitor/stop',{});
     if(!d.ok)throw Error(d.message||d.error||'停止未确认');
-    monitoring=false;logAdd('已停止全部监控');updateMonUI();await refreshTasks();
+    monitoring=false;planNotice('已停止全部监控');updateMonUI();await refreshTasks();
   }catch(e){logAdd(e.message);alert('停止未确认，请核对任务状态。'+e.message)}
 }
 
@@ -1546,7 +1601,7 @@ function updateMonUI(){
   for(const option of phaseOptions)option.disabled=starting||monitoring||!tasks.length;
   const hint=document.getElementById('phaseHint');
   hint.textContent=syncFailed?'请先刷新任务状态':monitoring?
-    (tasks.some(t=>t.waiting_phase)?'请保持登录，开放后自动选课':'正在监控，出现余量时自动选课'):
+    (monitorCounts(tasks).running?'正在监控，出现余量时自动选课':'请保持登录，开放后自动选课'):
     !tasks.length?'先添加课程':!phase?'请先选择阶段，再启动':'第'+phase+'阶段 · 共 '+tasks.length+' 门';
   start.classList.toggle('hidden',monitoring);
   start.disabled=starting||syncFailed||monitoring||!tasks.length||!phase;
@@ -1986,7 +2041,7 @@ function initPlanner(){
       setView('overview');
       for(const option of phaseOptions)option.checked=false;
       updateMonUI();
-      logAdd(result.message+(skipped?'。已在计划或未选班的 '+skipped+' 门保持不变。':''));
+      planNotice(result.message+(skipped?'。已在计划或未选班的 '+skipped+' 门保持不变。':''));
       el('taskPanel').scrollIntoView({block:'nearest'});
       phaseOptions[0].focus();
     }catch(e){warning.textContent=e.message}
