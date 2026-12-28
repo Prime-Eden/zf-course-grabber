@@ -1,4 +1,7 @@
 """Synthetic timetable and browser objects only, with no live session files."""
+import json
+import shutil
+import subprocess
 import sys
 import unittest
 from types import SimpleNamespace
@@ -75,17 +78,50 @@ class PersonalScheduleTests(unittest.TestCase):
                 self.jw.get_schedule('2026', '3')
         self.assertEqual(caught.exception.code, 'session')
 
-    def test_page_flow_reuses_history_without_session_file(self):
+    def _mock_browser(self):
         driver = Mock()
         browser = driver.chromium.launch.return_value
         page = browser.new_context.return_value.new_page.return_value
         page.url = BASE_URL + '/kbcx/xskbcx_cxXskbcxIndex.html'
         page.goto.return_value.status = 200
-        page.content.return_value = '<html>合成课表</html>'
+        page.content.return_value = '<html></html>'
         page.evaluate.return_value = [[[(text, 1, 1) for text in TABLE[2]]]]
         module = SimpleNamespace(sync_playwright=Mock())
         module.sync_playwright.return_value.__enter__ = Mock(return_value=driver)
         module.sync_playwright.return_value.__exit__ = Mock(return_value=False)
+        return module, browser, page
+
+    @unittest.skipUnless(shutil.which('node'), 'Node is needed for page extraction')
+    def test_page_with_reversed_array_callback_arguments(self):
+        module, _, page = self._mock_browser()
+        with patch.dict(sys.modules, {'playwright.sync_api': module}):
+            self.jw.get_schedule('2026', '3')
+        extract = page.evaluate.call_args.args[0]
+        script = r"""
+const assert = require('node:assert/strict');
+const rows = SOURCE.map(values => ({
+    textContent:values.join(''),
+    cells:values.map(textContent=>({textContent,innerText:textContent,rowSpan:1,colSpan:1}))
+}));
+const document = {
+    getElementById:id=>({value:id==='xnm'?'2026':'3'}),
+    getElementsByTagName:()=>[{rows}]
+};
+for(const name of ['filter','some','every']){
+    const original=Array.prototype[name];
+    Array.prototype[name]=function(fn){return original.call(this,(item,index)=>fn(index,item,this))};
+}
+const before={cells:new WeakMap(),titles:new WeakMap()};
+const extract=EXTRACT;
+assert.equal(extract([before,'2026','3',false]).length,1);
+for(const c of rows[2].cells)before.cells.set(c,c.textContent);
+assert.equal(extract([before,'2026','3',false]).length,0);
+"""
+        subprocess.run(['node', '-'], input=script.replace('SOURCE', json.dumps(TABLE))
+                       .replace('EXTRACT', extract).encode(), check=True)
+
+    def test_page_flow_reuses_history_without_session_file(self):
+        module, browser, page = self._mock_browser()
         with patch.dict(sys.modules, {'playwright.sync_api': module}):
             result = self.jw.get_schedule('2026', '3')
             self.assertEqual(len(result['courses']), 1)
@@ -111,6 +147,7 @@ class PersonalScheduleTests(unittest.TestCase):
                     self.assertEqual(caught.exception.code, 'query_failed')
                     self.assertIn(reason, str(caught.exception))
                     self.assertNotIn('private', str(caught.exception))
+                    self.assertIsInstance(caught.exception.__cause__, RuntimeError)
                     method.side_effect = None
             page.goto.return_value.status = 401
             with self.assertRaises(ScheduleError) as caught:

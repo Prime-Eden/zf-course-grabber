@@ -701,24 +701,41 @@ class JW_Session:
                         const fresh = [];
                         const expected = year + "-" + (+year+1) + "学年第" + (term==="3"?"1":"2") + "学期";
                         const title = text => (text||"").replace(/\s/g,"").match(/\d{4}-\d{4}学年第[12]学期/)?.[0];
-                        const weekdays = [..."一二三四五六日"].map(d=>"星期"+d);
+                        // 教务脚本把 some/every/filter 回调的元素和索引互换了。
+                        const weekdays = "一二三四五六日";
                         for (const table of document.getElementsByTagName("table")) {
-                            const rows = Array.from(table.rows);
-                            const header = rows.findIndex(row => row.cells.length===9 &&
-                                weekdays.every((day,i)=>row.cells[i+2].textContent.replace(/\s/g,"").includes(day)));
-                            if (header < 0) continue;
-                            const shown = title(rows.slice(0,header).map(r=>r.textContent).join(""));
-                            if (shown && shown !== expected) continue;
-                            const body = rows.slice(header + 1);
-                            if (!body.length) continue;
-                            if (!sameTerm || !shown || title(before.titles.get(table)) !== expected) {
-                                const days = body.flatMap(row => Array.from(row.cells).slice(-7));
-                                const unchanged = c => before.cells.get(c) === c.textContent;
-                                if (days.every(unchanged) || days.some(c =>
-                                    unchanged(c) && c.textContent.trim() && c.textContent.trim() !== "无")) continue;
+                            let header = -1, shown;
+                            for (let i=0; i<table.rows.length; i++) {
+                                const row = table.rows[i];
+                                if (row.cells.length===9) {
+                                    let day=0;
+                                    for (; day<7; day++) {
+                                        const text = row.cells[day+2].textContent.replace(/\s/g,"");
+                                        if (!text.includes("星期"+weekdays[day])) break;
+                                    }
+                                    if (day===7) { header=i; break; }
+                                }
+                                shown = shown || title(row.textContent);
                             }
-                            fresh.push(body.map(row => Array.from(row.cells, c =>
-                                [c.innerText.trim(), c.rowSpan, c.colSpan])));
+                            if (header < 0 || header+1===table.rows.length) continue;
+                            if (shown && shown !== expected) continue;
+                            const alreadyShown = sameTerm && shown && title(before.titles.get(table))===expected;
+                            const body = [];
+                            let changed=false, stale=false;
+                            for (let i=header+1; i<table.rows.length; i++) {
+                                const cells=table.rows[i].cells, row=[];
+                                for (let j=0; j<cells.length; j++) {
+                                    const c=cells[j];
+                                    if (!alreadyShown && j>=cells.length-7) {
+                                        const text=c.textContent.trim();
+                                        if (before.cells.get(c)!==c.textContent) changed=true;
+                                        else if (text && text!=="无") stale=true;
+                                    }
+                                    row.push([c.innerText.trim(),c.rowSpan,c.colSpan]);
+                                }
+                                body.push(row);
+                            }
+                            if (alreadyShown || (changed && !stale)) fresh.push(body);
                         }
                         return fresh;
                     }''', [before, year, term, initial_term == (year, term)])
@@ -733,8 +750,8 @@ class JW_Session:
             raise
         except ImportError:
             raise ScheduleError('课表查询需要本地Playwright依赖', code='dependency_missing') from None
-        except Exception:
-            raise ScheduleError(failure) from None
+        except Exception as exc:
+            raise ScheduleError(failure) from exc
 
     def get_exams(self, xnm='2025', xqm='16'):
         url = urljoin(self.base_url, '/kwgl/kscx_cxXsksxxIndex.html?doType=query')

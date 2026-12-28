@@ -1486,7 +1486,7 @@ const kbYear=document.getElementById('kbXn');
 const month=new Date().getMonth()+1;
 const currentYear=String(month>=9?year:year-1);
 const currentSemester=month>=9||month===1?'3':'12';
-for(let y=year+1;y>=2000;y--){
+for(let y=2030;y>=2023;y--){
   kbYear.add(new Option(y+'–'+(y+1),String(y)));
   for(const semester of ['12','3'])personalTerm.add(new Option(termLabel({xnm:y,xqm:semester}),y+'-'+semester));
 }
