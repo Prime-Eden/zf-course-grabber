@@ -97,6 +97,10 @@ class ScheduleError(Exception):
 
 def _schedule_grid(body):
     """Expand merged cells once, retaining the actual period range of each course."""
+    # Full-width practice notes may mention weeks without assigning any period.
+    body = [row for row in body if not (
+        len(row) == 1 and row[0][2] >= 9 and not re.search(r'\d+\s*[-—–]\s*\d+\s*节', row[0][0])
+    )]
     grid = [[None] * 9 for _ in body]
     invalid = ScheduleError('课表合并单元格或节次不完整', code='data_missing')
     for i, row in enumerate(body):

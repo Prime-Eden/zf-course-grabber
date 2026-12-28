@@ -69,6 +69,22 @@ class PersonalScheduleTests(unittest.TestCase):
             self.assertEqual(caught.exception.code, 'session')
             query.assert_not_called()
 
+    def test_compact_courses_and_practice_note(self):
+        first = '合成数学(Ⅰ)(1-2节)1-5周,7-9周浙大城市学院教七110尚甲(2026-2027-1)-A-1考试必修'
+        second = '合成体育(1-2节)2-8周(双)浙大城市学院风雨操场主馆杭小乙(2026-2027-1)-B-2选修'
+        body = [[(x, 1, 1) for x in ['上午', '1-2节', first+second] + ['']*6],
+                [('实践课程：合成实践（共16周）/1-16周', 1, 9)]]
+        with patch.object(self.jw, '_schedule_tables', return_value=[_schedule_grid(body)]):
+            a, b = self.jw.get_schedule('2026', '3')['courses']
+        self.assertEqual((a['name'], a['teacher'], a['location'], a['nature']),
+                         ('合成数学(Ⅰ)', '尚甲', '教七110', '必修'))
+        self.assertEqual(a['weeks'], [1, 2, 3, 4, 5, 7, 8, 9])
+        self.assertEqual((b['name'], b['teacher'], b['location'], b['nature']),
+                         ('合成体育', '杭小乙', '风雨操场主馆', '选修'))
+        self.assertEqual(b['weeks'], [2, 4, 6, 8])
+        with self.assertRaises(ScheduleError):
+            _schedule_grid([[('合成实践(3-4节)1-16周', 1, 9)]])
+
     def test_account_change_discards_result(self):
         def change(*args):
             self.jw.username = 'another-synthetic'

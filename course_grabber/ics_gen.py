@@ -55,7 +55,7 @@ def _expand_weeks(weeks_str):
     weeks = []
     if not weeks_str:
         return weeks
-    for part in re.split(r'[,，、]', weeks_str):
+    for part in re.split(r'[,，、]', weeks_str.lstrip('第')):
         part = part.strip()
         m = re.match(r'(\d+)-(\d+)周?', part)
         if m:
@@ -64,6 +64,9 @@ def _expand_weeks(weeks_str):
             m2 = re.match(r'(\d+)周?', part)
             if m2:
                 weeks.append(int(m2.group(1)))
+    if '单' in weeks_str or '双' in weeks_str:
+        parity = 1 if '单' in weeks_str else 0
+        weeks = [w for w in weeks if w % 2 == parity]
     return sorted(set(weeks))
 
 
@@ -74,18 +77,45 @@ def _extract_period(text):
     return ''
 
 
+def _compact_fields(text):
+    """Read a delimiter-free course using the campus and teaching class as boundaries."""
+    course = re.match(
+        r'(.+?)[（(]?\d+[-—–]\d+节[）)]?'
+        r'((?:第?\d+(?:-\d+)?周[,，、]?)+(?:[（(][单双][）)])?)?', text)
+    place = re.search(r'浙大城市学院(.+?)\(20\d\d-\d{4}-\d\)-[A-Za-z0-9-]+', text)
+    if not course or not place:
+        return None
+    location = place.group(1)
+    tail = re.search(r'([\u4e00-\u9fff]+)$', location)
+    teacher = ''
+    if tail:
+        # A Chinese-only venue runs into the name; use the observed three-character suffix.
+        teacher = tail.group() if len(tail.group()) <= 4 else tail.group()[-3:]
+        location = location[:-len(teacher)]
+    # Exam type can precede the actual course category in the same record.
+    suffix = text[place.end():]
+    nature = re.search(r'必修|限选|选修', suffix) or re.search(r'考查|考试', suffix)
+    return course.group(1), course.group(2) or '', teacher, location, nature.group() if nature else ''
+
+
 def _parse_cell(cell, day_name, default_period=''):
     """Parse one schedule cell into structured course events.
 
     Course name detection prefers course-like tokens over person names, so a
     teacher name can never become the displayed course name.
     """
-    cell = str(cell or '').replace('浙大城市学院', '')
+    raw_cell = str(cell or '').strip()
+    cell = raw_cell.replace('浙大城市学院', '')
     if not cell.strip() or cell.strip() == '无':
         return []
 
     events = []
     segments = []
+    if raw_cell.count('浙大城市学院') > 1 and not re.search(r'\s', raw_cell):
+        parts = re.split(r'(?<=必修)|(?<=限选)|(?<=选修)', raw_cell)
+        courses = [part for part in parts if '浙大城市学院' in part]
+        if len(courses) == raw_cell.count('浙大城市学院') and all(_compact_fields(part) for part in courses):
+            return [event for part in courses for event in _parse_cell(part, day_name, default_period)]
     matches = list(re.finditer(r'[（(]?\s*(\d+)\s*[-—–]\s*(\d+)\s*节\s*[）)]?', cell))
     if matches:
         prefix = cell[:matches[0].start()]
@@ -110,6 +140,14 @@ def _parse_cell(cell, day_name, default_period=''):
         locations = []
         weeks_str = ''
         nature = ''
+
+        if len(tokens) == 1 and len(tokens[0]) > 24 and len(matches) == 1:
+            compact = _compact_fields(raw_cell)
+            if compact:
+                name, weeks_str, teacher, location, nature = compact
+                teachers = [teacher] if teacher else []
+                locations = [location] if location else []
+                tokens = []
 
         for token in tokens:
             wk = re.search(r'(\d+-\d+周(?:[,，、]\d+-\d+周)*)', token)
