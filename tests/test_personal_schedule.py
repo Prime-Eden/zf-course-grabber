@@ -79,6 +79,14 @@ class PersonalScheduleTests(unittest.TestCase):
             page.select_option.assert_any_call('#xqm', '3', force=True)
             page.evaluate.assert_any_call('cxKbContent(paramMap(),xszd)')
             browser.close.assert_called_once()
+            for method, reason in ((page.select_option, '学期'), (page.evaluate, '课表查询功能')):
+                with self.subTest(reason=reason):
+                    method.side_effect = [None, RuntimeError('private browser details')]
+                    with self.assertRaises(ScheduleError) as caught:
+                        self.jw.get_schedule('2026', '12')
+                    self.assertIn(reason, str(caught.exception))
+                    self.assertNotIn('private', str(caught.exception))
+                    method.side_effect = None
             page.goto.return_value.status = 401
             with self.assertRaises(ScheduleError) as caught:
                 self.jw.get_schedule('2026', '3')

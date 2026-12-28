@@ -596,11 +596,13 @@ class JW_Session:
 
     def _schedule_tables(self, year, term):
         # Historical page flow from ed8f1f8, using only the current in-memory session.
+        failure = '无法启动课表查询浏览器，请检查本机的 Edge 和 Playwright。'
         try:
             from playwright.sync_api import sync_playwright
             with sync_playwright() as driver:
                 browser = driver.chromium.launch(channel='msedge', headless=True)
                 try:
+                    failure = '无法建立课表查询会话，请重新登录后再查。'
                     context = browser.new_context(accept_downloads=False)
                     context.add_cookies([
                         dict(name=c.name, value=c.value, url=BASE_URL + (c.path or '/'), secure=True)
@@ -612,24 +614,32 @@ class JW_Session:
                         if route.request.url.startswith(BASE_URL + '/') else route.abort())
                     page = context.new_page()
                     page.set_default_timeout(15000)
+                    failure = '未能打开教务个人课表页面，请在教务官网确认能否访问个人课表。'
                     response = page.goto(BASE_URL + '/kbcx/xskbcx_cxXskbcxIndex.html?gnmkdm=N2151&layout=default',
                                          wait_until='domcontentloaded', timeout=30000)
                     if (response and response.status == 401) or 'login_slogin' in page.url:
                         raise ScheduleError('登录已失效，请重新登录', code='session')
                     if not response or response.status != 200:
-                        raise ScheduleError('课表查询暂不可用', code='query_failed')
+                        raise ScheduleError(failure)
                     if _message_signal(page.content()) == 'session':
                         raise ScheduleError('登录已失效，请重新登录', code='session')
+                    failure = '未找到个人课表的学期选择器，教务页面可能已变更，请先在官网查询。'
                     page.wait_for_selector('#xnm option', state='attached')
+                    page.wait_for_selector('#xqm option', state='attached')
+                    failure = '未能选中该学年，请核对教务官网可查的学年。'
                     page.select_option('#xnm', year, force=True)
+                    failure = '未能选中该学期，请切换学期或核对教务官网可查的学期。'
                     page.select_option('#xqm', term, force=True)
+                    failure = '个人课表页面未能完成初始化，请在教务官网查看课表。'
                     page.evaluate('$("#xnm").trigger("chosen:updated");$("#xqm").trigger("chosen:updated")')
                     page.wait_for_function('() => window.jQuery && jQuery.active === 0')
                     # Remove the previous grid so a failed refresh cannot look successful.
                     page.locator('table').evaluate_all(
                         '(tables) => tables.filter(t => t.innerText.includes("星期一") && t.innerText.includes("星期日"))'
                         '.forEach(t => t.remove())')
+                    failure = '未能调用教务页面的课表查询功能，页面可能已变更，请先在官网查询。'
                     page.evaluate('cxKbContent(paramMap(),xszd)')
+                    failure = '教务页面未完成课表加载，请在官网核对所选学期。'
                     page.wait_for_function('() => jQuery.active === 0')
                     if 'login_slogin' in page.url or _message_signal(page.content()) == 'session':
                         raise ScheduleError('登录已失效，请重新登录', code='session')
@@ -642,7 +652,7 @@ class JW_Session:
         except ImportError:
             raise ScheduleError('课表查询需要本地Playwright依赖', code='dependency_missing') from None
         except Exception:
-            raise ScheduleError('课表查询失败，请稍后重试', code='query_failed') from None
+            raise ScheduleError(failure) from None
 
     def get_exams(self, xnm='2025', xqm='16'):
         url = urljoin(self.base_url, '/kwgl/kscx_cxXsksxxIndex.html?doType=query')
