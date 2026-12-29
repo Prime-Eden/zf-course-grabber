@@ -15,7 +15,7 @@ body:has(#focusDialog[open]){overflow:hidden}
 .fc-heading{justify-content:space-between;margin:32px 0}
 #focusMode{font-size:clamp(24px,2.5vw,36px);font-weight:600;line-height:1.3}
 .fc-stamp,.fc-meta,.fc-note{color:var(--text-2);font-size:13px;line-height:1.6}
-.fc-stamp{text-align:right}
+.fc-stamp{text-align:right;border:none;min-width:215px}
 #focusTime{display:block;color:var(--text);font:600 24px var(--mono)}
 .fc-main{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.35fr);gap:clamp(20px,3vw,48px);align-items:start}
 .fc-main>*{min-width:0}
@@ -177,7 +177,7 @@ body:has(#focusDialog[open]){overflow:hidden}
     <p id="focusStopMessage" role="status"></p>
     <div class="fc-heading">
       <div><h3 id="focusMode" role="status"></h3><p class="fc-note" id="focusTerm"></p></div>
-      <div class="fc-stamp"><span id="focusDate"></span><time id="focusTime"></time>上次同步 · 北京时间</div>
+      <button class="fc-stamp" onclick="showTimeInfo()" aria-haspopup="dialog" title="查看时间与同步说明"><span id="focusDate"></span><time id="focusTime"></time>北京时间 · <span id="focusSync"></span></button>
     </div>
     <div class="fc-main">
       <section aria-label="监控概览">
@@ -255,8 +255,6 @@ body:has(#focusDialog[open]){overflow:hidden}
     updateNumber(find('focusRunning'), running);
     updateNumber(find('focusWaiting'), waiting);
     updateNumber(find('focusSuccess'), items.filter(task => task.status === 'success').length);
-    updateText(find('focusTime'), lastSync ? campusClock.format(lastSync) : '尚未同步');
-    updateText(find('focusDate'), lastSync ? lastSync.toLocaleDateString('zh-CN', {timeZone:'Asia/Shanghai',year:'numeric', month:'long', day:'numeric', weekday:'short'}) : '');
     find('focusStop').disabled = stopping || !active;
     updateText(find('focusStop'), stopping ? '正在停止…' : '停止全部');
     const list = find('focusTasks');
@@ -318,6 +316,7 @@ body:has(#focusDialog[open]){overflow:hidden}
     if (dialog.open) return;
     find('focusWeek').append(week);
     dialog.showModal();
+    drawClock();
     dialog.scrollTop=0;
     window.renderFocus();
   };

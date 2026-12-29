@@ -487,9 +487,22 @@ input[type=checkbox],input[type=radio]{accent-color:var(--brand)}
 <footer class="statusbar">
   <span id="workspaceState">正在同步任务…</span>
   <span class="course-tally"></span>
-  <span class="push" id="syncTime"></span>
+  <button class="push" id="syncTime" onclick="showTimeInfo()" aria-haspopup="dialog" title="查看时间与同步说明">
+    北京时间 <time id="liveClock">--:--:--</time><span id="syncAge"></span><span id="syncCost"></span><span aria-hidden="true">ⓘ</span>
+  </button>
   <button onclick="openCommands()"><svg class="ui-icon" aria-hidden="true"><use href="#ui-bolt"/></svg>快速操作</button>
 </footer>
+<dialog id="timeInfo" aria-labelledby="timeTitle">
+  <form method="dialog">
+    <div class="panel-h"><strong id="timeTitle">时间与任务同步</strong><button class="push" autofocus>关闭</button></div>
+    <dl>
+      <dt>北京时间</dt><dd>按设备时钟换算为北京时间（UTC+8），每秒更新。实际开放时间以教务系统为准。</dd>
+      <dt id="syncDetail"></dt><dd>工作台最近一次成功读取本机任务状态的时间。空闲时不会持续刷新，监控期间页面在前台时约每秒同步一次。</dd>
+      <dt>同步耗时</dt><dd>浏览器读取本机任务状态所用的毫秒数，不代表教务响应速度或选课提交耗时。</dd>
+      <dt>上次检查</dt><dd>后台最近一次检查该任务的时间。等待开放时也会检查入口，检查次数不等于提交次数。</dd>
+    </dl>
+  </form>
+</dialog>
 
 <div id="page-xk" data-view="overview">
 <div class="health-strip hidden" id="healthStrip"></div>
@@ -818,6 +831,7 @@ async function doLogin(){
 
 let resumePlanner=new URLSearchParams(location.search).get('planner')==='1';
 async function showMain(health){
+  tickClock();
   document.getElementById('loginSec').classList.add('hidden');
   document.getElementById('mainWrap').classList.remove('hidden');
   document.getElementById('topnav').style.display='flex';
@@ -1049,6 +1063,7 @@ async function doLogout(){try{await fetch('/api/logout',{method:'POST'})}catch(e
 
 // 只读取本机任务快照，不调整教务请求间隔。
 document.addEventListener('visibilitychange',()=>{
+  tickClock();
   clearTimeout(pollTimer);
   if(loggedIn&&!document.hidden&&!taskRequest)refreshTasks();
 });
@@ -1400,6 +1415,45 @@ async function restorePlan(){
 }
 
 let displayedPlan=null,syncFailed=false,lastSync=null,taskRequest=null;
+const campusDate=new Intl.DateTimeFormat('zh-CN',{timeZone:'Asia/Shanghai',year:'numeric',month:'long',day:'numeric',weekday:'short'});
+let clockTimer,syncSlow=false;
+function syncDescription(now){
+  if(syncSlow)return '同步已超过 3 秒';
+  if(syncFailed)return '任务同步失败';
+  if(!lastSync)return '尚未同步';
+  const age=Math.floor((now-lastSync)/1000);
+  if(age<0)return '设备时间已变动';
+  const elapsed=age<60?age+' 秒':age<3600?Math.floor(age/60)+' 分钟':Math.floor(age/3600)+' 小时';
+  return age<3?'任务刚刚同步':elapsed+'前同步';
+}
+function showTimeInfo(){
+  document.getElementById('timeInfo').showModal();
+  drawClock();
+}
+function drawClock(){
+  const now=new Date(),time=campusClock.format(now),age=syncDescription(now);
+  const put=(id,text)=>{
+    const node=document.getElementById(id);
+    if(node.textContent!==text)node.textContent=text;
+  };
+  put('liveClock',time);
+  put('syncAge',age);
+  document.getElementById('syncTime').toggleAttribute('data-delayed',syncSlow||syncFailed);
+  if(document.getElementById('focusDialog').open){
+    put('focusTime',time);
+    put('focusDate',campusDate.format(now));
+    put('focusSync',age);
+  }
+  if(document.getElementById('timeInfo').open){
+    put('syncDetail',lastSync?'上次成功同步 · '+campusDate.format(lastSync)+' '+campusClock.format(lastSync)+' '+document.getElementById('syncCost').textContent:'尚未成功同步');
+  }
+}
+function tickClock(){
+  clearTimeout(clockTimer);
+  if(!loggedIn||document.hidden)return;
+  drawClock();
+  clockTimer=setTimeout(tickClock,1000-Date.now()%1000);
+}
 async function refreshTasks(save=false){
   clearTimeout(pollTimer);
   // 写操作后的读取要排在先前快照之后，不能复用写入前的结果。
@@ -1415,14 +1469,13 @@ async function refreshTasks(save=false){
 }
 async function readTasks(save){
   const startedAt=performance.now();
-  const sync=document.getElementById('syncTime');
-  const slow=setTimeout(()=>{sync.textContent='任务同步已超过 3 秒，等待响应…'},3000);
+  const slow=setTimeout(()=>{syncSlow=true;drawClock()},3000);
   try{
     const d=await (await fetch('/api/tasks')).json();
     if(!d.ok)throw Error('请重新登录');
     tasks=d.tasks;monitoring=d.monitoring;syncFailed=false;
     lastSync=new Date();
-    sync.textContent='上次同步 '+campusClock.format(lastSync)+' 北京时间 · '+Math.round(performance.now()-startedAt)+' ms';
+    document.getElementById('syncCost').textContent='耗时 '+Math.round(performance.now()-startedAt)+' ms';
     const lastPlan=displayedPlan;
     const target=tasks.find(t=>t.prepared)||d.term;
     displayedPlan={owner:d.owner,xnm:target.xnm,xqm:target.xqm,task_ids:tasks.map(t=>t.task_id)};
@@ -1442,10 +1495,9 @@ async function readTasks(save){
     return d;
   }catch(e){
     syncFailed=true;
-    sync.textContent='任务同步失败，请刷新状态';
     updateMonUI();
     if(save)alert('队列已变更，本地计划保存失败：'+e.message);else logAdd(e.message);
-  }finally{clearTimeout(slow)}
+  }finally{clearTimeout(slow);syncSlow=false;drawClock()}
 }
 
 let lastTaskMarkup;

@@ -51,7 +51,16 @@ dialog::backdrop{background:#080b1088}
 .tab.dragging{opacity:.5}
 .nav-actions,.push{margin-left:auto}
 #syncTime,.sub,.task-item small,.c-name small{font:12px/1.5 var(--font);color:var(--text-2)}
-#syncTime{margin-right:10px}
+#syncTime{display:inline-flex;align-items:center;gap:8px;white-space:nowrap;padding:0 6px;font-variant-numeric:tabular-nums}
+#liveClock{font:600 14px var(--mono);color:var(--text)}
+#syncAge,#syncCost{border-left:1px solid var(--border-strong);padding-left:9px}
+#syncCost:empty,#syncTime[data-delayed] #syncCost{display:none}
+#syncTime[data-delayed] #syncAge{color:var(--warn)}
+#timeInfo{padding:0;width:min(435px,94vw)}
+#timeInfo dl{margin:0;padding:18px 22px;line-height:1.65;font-size:14px}
+#timeInfo dt{font-weight:600}
+#timeInfo dd{margin:3px 0 14px;color:var(--text-2)}
+#timeInfo dd:last-child{margin-bottom:0}
 #mainWrap{max-width:1920px;padding:4px clamp(10px,1.3vw,24px) 52px}
 .health-strip{background:var(--raised);border:1px solid var(--border);color:var(--text-2);margin:8px 0 12px}
 .health-strip b{color:var(--text)}
@@ -227,7 +236,7 @@ body:has(#loginSec:not(.hidden)){background:radial-gradient(ellipse at 50% 0,var
 #planner #catalogRows summary{cursor:pointer;color:var(--brand);font-size:13px}
 #planner #catalogRows details label{padding:6px;font-size:13px}
 @media(max-width:1000px){
-  #syncTime{display:none}
+  #syncCost{display:none}
   .dual{grid-template-columns:repeat(2,minmax(0,1fr))}
   .course-item{grid-template-columns:1fr}
   .c-actions{justify-content:start}
@@ -397,9 +406,12 @@ kbd{font:11px var(--mono);background:var(--surface);border:1px solid var(--borde
   .exit-mobile{display:flex}
   .nav-actions{gap:3px}
   .statusbar{padding:0 10px;gap:8px}
-  #syncTime{margin-right:0}
+  #syncTime{gap:6px;padding:0}
+  .statusbar .course-tally{display:none}
 }
 @media(max-width:560px){
+  #syncAge{display:none}
+  #workspaceState{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
   .rail .tab .ui-icon,.views .ui-icon,.course-tally,.focus-launch svg{display:none}
   .toolbar .cmd-key .ui-icon{display:block}
   .toolbar .nav-actions button,.views button,.exit-mobile{padding-inline:6px}
