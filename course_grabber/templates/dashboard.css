@@ -123,8 +123,6 @@ body:has(#loginSec:not(.hidden)){background:radial-gradient(ellipse at 50% 0,var
 .task-item summary:before{content:"";display:inline-block;width:6px;height:6px;transform:rotate(-45deg);border:solid currentColor;border-width:0 1.5px 1.5px 0;margin:0 10px 2px 2px}
 .task-item details[open] summary:before{transform:rotate(45deg)}
 .task-item pre{margin:8px 0;padding:12px;background:var(--bg);border-radius:6px}
-.task-state.failed{color:var(--err)}
-.task-state.stopped{color:var(--warn)}
 #displayOptions label{display:flex;align-items:center;gap:8px;min-height:36px;cursor:pointer}
 #displayOptions input{width:16px;height:16px}
 #displayOptions legend{color:var(--text-2);font-size:13px;padding:0 6px}
@@ -138,11 +136,21 @@ body:has(#loginSec:not(.hidden)){background:radial-gradient(ellipse at 50% 0,var
   .panel-tools button{flex:auto}
 }
 .panel-f{align-items:center;flex-wrap:wrap;padding:12px 16px;background:var(--raised);border-radius:0 0 8px 8px}
-#taskPanel>.panel-f{border-radius:0 0 17px 11px}
-#taskPanel{grid-area:1/1;border-color:color-mix(in srgb,var(--task-zone) 60%,var(--border-strong))}
-#taskPanel>.panel-h{background:var(--task-zone)}
-#taskPanel>.panel-f{background:color-mix(in srgb,var(--task-zone) 65%,var(--surface));gap:8px}
-#taskPanel .panel-tools button{border-color:color-mix(in srgb,var(--border-strong) 70%,transparent);background:var(--surface);font-size:12px;min-height:30px;padding:4px 8px}
+#taskPanel{
+  grid-area:1/1;background:var(--raised);
+  border-color:color-mix(in srgb,var(--accent) 24%,var(--border));
+  box-shadow:0 2px 4px #0a294609,0 10px 24px #103b5510;
+}
+#taskPanel>.panel-h{
+  background:radial-gradient(ellipse 260px 100px at 4% 0%,#48ddb444,transparent),
+    linear-gradient(110deg,var(--task-zone),var(--surface));
+}
+#taskPanel>.panel-f{border-radius:0 0 17px 11px;background:linear-gradient(105deg,var(--task-zone),var(--surface));gap:8px}
+#taskPanel .panel-tools button{
+  border-color:var(--border);background:linear-gradient(var(--surface),var(--raised));
+  box-shadow:inset 0 1px #ffffff24,0 1px 2px #122d4812;border-radius:9px;
+  font-size:12px;min-height:30px;padding:4px 8px;
+}
 #taskPanel.sync-failed .panel-h:after{content:'同步失败，显示上次状态';color:var(--err);font-size:12px}
 #catalogPanel{grid-area:2/1/4/2}
 #xkSchedulePanel{grid-area:1/2/3/3}
@@ -160,11 +168,21 @@ body:has(#loginSec:not(.hidden)){background:radial-gradient(ellipse at 50% 0,var
   .xk-collapsed #activity{grid-area:2/2}
   .xk-collapsed #catalogPanel{grid-area:3/1/4/3}
 }
-#taskList{max-height:34dvh;min-height:76px;overflow:auto;container-type:inline-size;scrollbar-width:thin;scrollbar-gutter:stable}
-.task-item{padding:12px 16px;font-size:12px;line-height:1.6;overflow-wrap:anywhere;color:var(--text-2)}
-.task-item+.task-item{border-top:1px solid var(--border)}
-.task-item>div{display:grid;grid-template-columns:minmax(0,1.15fr) 118px minmax(0,1.4fr) auto;align-items:center;gap:8px 12px}
-.task-item:has(.task-state.running){background:color-mix(in srgb,var(--brand) 3%,var(--surface))}
+#taskList{max-height:34dvh;min-height:76px;overflow:auto;container-type:inline-size;scrollbar-width:thin;padding:10px}
+.task-item{
+  --ink:var(--text-3);
+  position:relative;padding:7px 10px 8px 16px;font-size:12px;line-height:1.6;overflow-wrap:anywhere;color:var(--text-2);
+  border:1px solid color-mix(in srgb,var(--ink) 12%,var(--border));border-radius:14px 9px;
+  background:radial-gradient(ellipse 200px 95px at 0 0,color-mix(in srgb,var(--ink) 9%,transparent),transparent),var(--surface);
+  box-shadow:inset 0 1px #ffffff18,0 2px 4px #10253e09;
+}
+.task-item:before{content:"";position:absolute;inset:13px auto 13px 5px;width:3px;border-radius:4px;background:var(--ink)}
+.task-item+.task-item{margin-top:7px}
+.task-item>div{display:grid;grid-template-columns:minmax(0,1.15fr) 126px minmax(0,1.4fr) auto;align-items:center;gap:8px 12px}
+.task-item:has(.running){--ink:var(--brand)}
+.task-item:has(.waiting,.stopped){--ink:var(--warn)}
+.task-item:has(.success){--ink:var(--ok)}
+.task-item:has(.failed){--ink:var(--err)}
 .task-fields{display:flex;flex-wrap:wrap;gap:2px 12px;min-width:0}
 .task-fields small{max-width:100%}
 @container (max-width:580px){
@@ -172,16 +190,23 @@ body:has(#loginSec:not(.hidden)){background:radial-gradient(ellipse at 50% 0,var
   .task-fields{grid-column:1/-1;grid-row:2}
   .task-item button{grid-area:1/3}
 }
-#targetPhase{display:flex;flex-wrap:wrap;gap:3px;padding:3px;border:1px solid var(--border-strong);border-radius:7px;background:var(--surface)}
-#targetPhase label{display:flex;align-items:center;gap:6px;border:1px solid transparent;background:transparent;padding:5px 8px;border-radius:4px;cursor:pointer;font-size:13px;min-height:32px;white-space:nowrap}
+@container (max-width:310px){
+  .task-item>div{grid-template-columns:minmax(0,1fr) auto}
+  .task-item b{grid-column:1/-1}
+  .task-item button{grid-area:2/2}
+  .task-fields{grid-row:3}
+}
+#targetPhase{display:flex;flex-wrap:wrap;gap:3px;padding:3px;border:1px solid var(--border);border-radius:13px;background:var(--surface);box-shadow:inset 0 1px 3px #0e294613}
+#targetPhase label{display:flex;align-items:center;gap:6px;border:1px solid transparent;background:transparent;padding:5px 8px;border-radius:10px;cursor:pointer;font-size:13px;min-height:32px;white-space:nowrap}
 #targetPhase input{margin:0;width:15px;height:15px}
 #targetPhase label:has(:checked){border-color:color-mix(in srgb,var(--brand) 45%,var(--border));background:var(--brand-soft);color:var(--brand);font-weight:600}
 #targetPhase label:focus-within{outline:2px solid var(--brand);outline-offset:1px}
 #targetPhase label:has(:disabled){cursor:default;opacity:.65}
 #phaseHint{font-size:13px;color:var(--text-2)}
 #targetPhase.needs-phase+#phaseHint{color:var(--brand);font-weight:600}
-#startBtn{border-radius:6px;min-height:38px;padding:7px 14px;box-shadow:0 1px 2px #10265512}
-#stopBtn{margin-left:auto;border-radius:6px;min-height:38px;padding:7px 10px}
+#startBtn,#stopBtn{margin-left:auto;border-radius:13px 9px;min-height:38px;padding:7px 14px;font-weight:600}
+#startBtn:enabled{color:white;border-color:#2151ad;background:linear-gradient(120deg,#306ce0,#243fa6);box-shadow:inset 0 1px #ffffff50,0 3px 9px #174dbb3b}
+#stopBtn{background:linear-gradient(var(--surface),var(--err-soft));box-shadow:inset 0 1px #ffffff25,0 2px 5px #be363611}
 #launchDialog{width:min(440px,94vw);padding:22px;box-shadow:0 18px 70px #08132b33;border-radius:18px}
 #launchDialog h2{font-size:19px;margin:0}
 #launchDialog p,#launchCourses{font-size:14px;line-height:1.65;margin:12px 0}
@@ -193,13 +218,11 @@ body:has(#loginSec:not(.hidden)){background:radial-gradient(ellipse at 50% 0,var
 #launchDialog .tools{display:flex;gap:8px;flex-wrap:wrap;margin:18px 0 0}
 #launchError:not(:empty){color:var(--err);padding:8px 14px;font-size:13px;overflow-wrap:anywhere}
 .task-item b{font-size:14px;font-weight:600;line-height:1.55;color:var(--text)}
-.task-item button{background:none;border-color:var(--border);border-radius:5px;color:var(--text-2);font-size:12px;padding:4px 8px}
+.task-item button{background:var(--raised);border-color:var(--border);border-radius:9px;color:var(--text-2);font-size:12px;padding:4px 8px}
 
-.task-state{justify-self:start;font-size:12px;font-weight:600;white-space:nowrap;padding:2px 7px;border-radius:4px;background:var(--raised)}
-.task-state.running{color:var(--brand);background:var(--brand-soft)}
-.task-state.waiting{color:var(--warn);background:var(--warn-soft)}
-.task-state.success{color:var(--ok);background:var(--ok-soft)}
-.task-item summary{cursor:pointer;margin-top:4px}
+.task-state{justify-self:start;font-size:12px;font-weight:600;white-space:nowrap;padding:3px 9px;border-radius:99px;color:var(--ink);background:color-mix(in srgb,var(--ink) 11%,var(--surface))}
+.task-state.success:before{width:9px;height:5px;border-radius:0;transform:rotate(-45deg);border:solid currentColor;border-width:0 0 2px 2px;background:none;vertical-align:3px}
+.task-item summary{cursor:pointer;margin-top:2px}
 .task-item pre{font:12px/1.6 var(--mono);white-space:pre-wrap;max-height:130px;overflow:auto}
 #displayOptions{width:390px}
 #displayOptions fieldset{margin:16px;padding:12px;border:1px solid var(--border);display:grid;grid-template-columns:1fr 1fr;gap:12px}
@@ -319,15 +342,20 @@ body:has(#loginSec:not(.hidden)){background:radial-gradient(ellipse at 50% 0,var
 }
 @media(hover:hover) and (pointer:fine){
   button:enabled:hover:not(.btn-pri,.focus-launch,.danger,.btn-red,.event,.slot,.act){background:var(--brand-soft);color:var(--brand)}
-  .task-item:has(button[data-remove]:hover) button[data-remove]{background:var(--err-soft);color:var(--err)}
+  #taskPanel .panel-tools button:hover{color:var(--brand);border-color:var(--brand);box-shadow:0 2px 7px #163d851c}
+  #taskPanel button[data-remove]:hover,#stopBtn:enabled:hover{background:var(--err-soft);border-color:var(--err);color:var(--err)}
+  #startBtn:enabled:hover{box-shadow:inset 0 1px #ffffff66,0 4px 14px #174dbb61}
   .btn-pri:hover:enabled{background:var(--brand-hover)}
   .danger:hover:enabled{background:var(--err-soft);border-color:var(--err)}
-  .task-item:hover,.course-row>.course-item:hover{background:color-mix(in srgb,var(--brand) 4%,transparent)}
+  .task-item:is(:hover,:focus-within){border-color:color-mix(in srgb,var(--ink) 55%,var(--border));box-shadow:0 3px 10px color-mix(in srgb,var(--ink) 13%,transparent)}
+  .course-row>.course-item:hover{background:color-mix(in srgb,var(--brand) 4%,transparent)}
   .task-item summary:hover{color:var(--text)}
 }
 @media(prefers-reduced-motion:no-preference){
   button:not(.event,.slot),.task-item,.course-row>.course-item{transition:background-color .14s,color .14s,border-color .14s,transform .1s}
   button:not(.slot,.event):active:enabled{transform:translateY(1px)}
+  #taskPanel button,.task-item{transition:box-shadow .18s ease-out,border-color .16s,color .14s,transform .12s ease-out}
+  #taskPanel button:enabled:active{transform:translateY(1px) scale(.97);box-shadow:inset 0 2px 4px #0b234024}
   .task-item summary:before,[data-view-index] svg{transition:transform .16s ease-out}
   .cls-panel,dialog:not(#focusDialog)[open]{animation:panelIn .16s ease-out}
   @keyframes panelIn{from{opacity:0;transform:translateY(4px)}to{opacity:1;transform:none}}
