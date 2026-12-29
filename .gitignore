@@ -11,6 +11,7 @@ work
 .idea
 *.db
 .env
+.venv/
 
 # 运行时缓存(可重建)
 course_grabber/course_cache.json
