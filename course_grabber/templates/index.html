@@ -356,9 +356,6 @@ input[type=checkbox],input[type=radio]{accent-color:var(--brand)}
   <strong id="planRatio">—</strong>
   <div class="plan-track"><div id="planProgress"></div></div>
   <small id="planCaption">同步任务中…</small>
-  <svg viewBox="0 0 180 80" preserveAspectRatio="none" aria-hidden="true">
-    {% for i in range(16) %}<path d="M-20 {{74-i*3}} C60 {{ -30+i*5 }} 88 {{140-i*3}} 210 {{ -22+i*3 }}"/>{% endfor %}
-  </svg>
 </section>
   <button aria-label="退出登录" onclick="doLogout()"><svg class="ui-icon" aria-hidden="true"><use href="#ui-exit"/></svg><span>退出登录</span></button>
 </aside>
@@ -510,9 +507,11 @@ input[type=checkbox],input[type=radio]{accent-color:var(--brand)}
 <div class="dual">
 <section class="panel" id="taskPanel">
   <div class="panel-h"><svg class="ui-icon" aria-hidden="true"><use href="#ui-tasks"/></svg>选课任务 <span id="taskCount" class="sub"></span>
-    <button class="push" onclick="restorePlan()"><svg class="ui-icon" aria-hidden="true"><use href="#ui-history"/></svg>恢复计划</button>
+    <div class="panel-tools">
+    <button onclick="restorePlan()"><svg class="ui-icon" aria-hidden="true"><use href="#ui-history"/></svg>恢复计划</button>
     <button type="button" aria-haspopup="dialog" title="调整选课顺序、设置组内上限或按空闲时间排课" onclick="openPlanTools('groups')">高级排课</button>
     <button onclick="document.getElementById('displayOptions').showModal()"><svg class="ui-icon" aria-hidden="true"><use href="#ui-tune"/></svg>监视项</button>
+    </div>
   </div>
   <div id="taskList"><div class="empty">正在读取任务…</div></div>
   <div id="launchError" role="alert"></div>
@@ -529,10 +528,12 @@ input[type=checkbox],input[type=radio]{accent-color:var(--brand)}
 
 <section class="panel" id="catalogPanel">
 <div class="panel-h"><svg class="ui-icon" aria-hidden="true"><use href="#ui-books"/></svg>课程库 <span id="catLabel" class="sub">全部课程</span>
-<button class="push" id="openPlannerMain"><svg class="ui-icon" aria-hidden="true"><use href="#ui-list"/></svg>离线挑课</button>
-<button id="saveCatalog" title="同步全部板块，保存到本机并下载一份目录">同步并导出完整目录</button>
+<div class="panel-tools">
+<button id="openPlannerMain"><svg class="ui-icon" aria-hidden="true"><use href="#ui-list"/></svg>离线挑课</button>
+<button id="saveCatalog" title="同步全部板块，保存到本机并下载一份目录">同步并导出目录</button>
 <button onclick="doSearch(1,true)"><svg class="ui-icon" aria-hidden="true"><use href="#ui-refresh"/></svg>同步列表</button>
 <button onclick="document.getElementById('cacheMenu').showModal()"><svg class="ui-icon" aria-hidden="true"><use href="#ui-save"/></svg>缓存</button>
+</div>
 </div>
 <dialog id="cacheMenu"><form method="dialog"><div class="panel-h">课程缓存<button class="push">关闭</button></div>
 <div class="panel-b"><button onclick="exportCache()">备份原始缓存</button> <button onclick="importCache()">恢复旧缓存</button></div></form></dialog>
@@ -788,7 +789,7 @@ function renderHealthStrip(h){
     (extra.length?'<span class="hs-meta" data-field="round">'+extra.join(' · ')+'</span>':'')+
     (needsTerm?'<button class="btn-pri" id="confirmTerm">选择学期</button>':'')+
     (state==='not_open'?'<button class="hs-refresh" id="planOffline">离线挑课</button>':'')+
-    '<button class="hs-refresh" onclick="refreshAll()">刷新状态</button>';
+    '<button class="hs-refresh" onclick="refreshAll()"><svg class="ui-icon" aria-hidden="true"><use href="#ui-refresh"/></svg>刷新状态</button>';
   if(needsTerm)el.querySelector('#confirmTerm').onclick=()=>confirmSelectionTerm(h.term.generation);
   if(state==='not_open')el.querySelector('#planOffline').onclick=()=>document.getElementById('openPlanner').click();
 }
@@ -1014,7 +1015,7 @@ function showCommands(){
     action.setAttribute('role','option');
     action.setAttribute('aria-selected','false');
     const label=entryBlock&&icon==='search'?'搜索课程 · 离线目录':name;
-    action.innerHTML='<svg class="ui-icon" aria-hidden="true"><use href="#ui-'+icon+'"/></svg>'+esc(label)+'<small>'+group+'</small>';
+    action.innerHTML='<svg class="ui-icon" aria-hidden="true"><use href="#ui-'+icon+'"/></svg>'+esc(label)+'<small>'+group+'</small><kbd aria-hidden="true">↵</kbd>';
     action.onpointermove=e=>{if(e.pointerType==='mouse'&&action.getAttribute('aria-selected')!=='true')selectCommand(action)};
     action.onmousedown=e=>e.preventDefault();
     action.onclick=()=>{commands.close();run()};
@@ -1215,7 +1216,8 @@ const diskTag=d.from_disk?'<span class="tag tag-info" title="选课期已结束�
 const sourceTag=d.from_disk?'':'<span class="tag tag-info">'+(d.source==='memory'?'缓存列表':'本次查询')+'</span>';
 const kwTag=d.keyword?' · 关键词「'+esc(d.keyword)+'」命中 '+(d.filtered_total!=null?d.filtered_total:d.total)+' 门':'';
 const head='<div class="results-info">'+staleTag+diskTag+sourceTag+'<span>'+d.total+' 门课程 · '+rawTotal+' 个教学班'+kwTag+'</span>'+(d.pages>1?'<span class="push">'+d.page+' / '+d.pages+' 页</span>':'')+'</div>';
-c.innerHTML=notice+head+courses.map((co,i)=>{const cid=co.course_id||co.id;
+const columns='<div class="course-columns"><span>课程名称</span><span>课程代码</span><span>教学班</span><span>操作</span></div>';
+c.innerHTML=notice+head+columns+courses.map((co,i)=>{const cid=co.course_id||co.id;
   const inQueue=tasks.some(t=>(t.course_id||t.id)===cid);
   const classCount=co.class_count?esc(co.class_count)+' 个班':'班级待查';
   const meta=[co.location,co.credit&&co.credit+' 学分'].filter(Boolean).join(' · ');
@@ -2032,6 +2034,7 @@ function initPlanner(){
   {% include 'planner_rows.html' %}
   el('saveCatalog').onclick=async e=>{
     const btn=e.currentTarget;
+    const original=btn.textContent;
     btn.disabled=true;btn.textContent='保存中…';
     try{
       const data=await taskPost('local-catalog',{});
@@ -2044,7 +2047,7 @@ function initPlanner(){
       await doSearch(1,false);
       el('catLabel').textContent=message;
     }catch(e){alert('保存未完成：'+e.message)}
-    finally{btn.disabled=false;btn.textContent='同步并导出完整目录'}
+    finally{btn.disabled=false;btn.textContent=original}
   };
   function open(){
     el('verifyPicks').classList.toggle('hidden',!loggedIn);
