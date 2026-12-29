@@ -350,32 +350,30 @@ input[type=checkbox],input[type=radio]{accent-color:var(--brand)}
   <button aria-label="离线挑课" onclick="document.getElementById('openPlanner').click()"><svg class="ui-icon" aria-hidden="true"><use href="#ui-list"/></svg><span>离线挑课</span></button>
   <button aria-label="显示设置" onclick="document.getElementById('displayOptions').showModal()"><svg class="ui-icon" aria-hidden="true"><use href="#ui-tune"/></svg><span>显示设置</span></button>
 </div>
-<div class="rail-spacer">
-  <svg class="term-art" viewBox="0 0 154 142" fill="none" aria-hidden="true">
-    <defs>
-      <linearGradient id="paper" x2=".6" y2="1"><stop stop-color="white"/><stop offset="1" stop-color="#bbd6ff"/></linearGradient>
-    </defs>
-    <g class="tile-base"><rect x="43" y="32" width="80" height="88" rx="13" transform="rotate(15 83 76)" fill="#43cdba"/></g>
-    <g class="tile-middle"><rect x="36" y="25" width="80" height="88" rx="13" fill="#5085fa" stroke="#84afff"/></g>
-    <g class="tile-top">
-      <rect x="28" y="18" width="80" height="88" rx="13" fill="url(#paper)" stroke="white"/>
-      <path stroke="#416dc9" stroke-width="5" stroke-linecap="round" d="M45 17v9m46-9v9M42 39h52"/>
-      <path stroke="#86aafa" stroke-width="10" stroke-linecap="round" d="M45 55h16m13 0h16M45 71h10m-10 16h16"/>
-      <circle cx="97" cy="91" r="22" fill="#133669" stroke="#80ffe0" stroke-width="3"/>
-      <path d="M87 91l7 7 14-15" stroke="#80ffdc" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/>
-    </g>
-  </svg>
-</div>
+<div class="rail-spacer"></div>
 <section class="rail-stats" aria-label="计划进度">
-  <span>计划进度</span>
   <div class="plan-dial">
     <svg viewBox="0 0 112 112" aria-hidden="true">
       <circle cx="56" cy="56" r="53" stroke="#aecaff99" stroke-dasharray="1 4.55"/>
       <circle cx="56" cy="56" r="44" stroke="#d2e5ff24" stroke-width="8"/>
       <circle id="planProgress" cx="56" cy="56" r="44" pathLength="100" stroke="#63f0ce" stroke-width="8" stroke-linecap="round" stroke-dasharray="100" stroke-dashoffset="100" transform="rotate(-90 56 56)"/>
     </svg>
-    <strong id="planRatio">—</strong>
+    <svg class="term-art" viewBox="0 0 154 142" fill="none" aria-hidden="true">
+      <defs>
+        <linearGradient id="paper" x2=".6" y2="1"><stop stop-color="white"/><stop offset="1" stop-color="#bbd6ff"/></linearGradient>
+      </defs>
+      <g class="tile-base"><rect x="43" y="32" width="80" height="88" rx="13" transform="rotate(15 83 76)" fill="#43cdba"/></g>
+      <g class="tile-middle"><rect x="36" y="25" width="80" height="88" rx="13" fill="#5085fa" stroke="#84afff"/></g>
+      <g class="tile-top">
+        <rect x="28" y="18" width="80" height="88" rx="13" fill="url(#paper)" stroke="white"/>
+        <path stroke="#416dc9" stroke-width="5" stroke-linecap="round" d="M45 17v9m46-9v9M42 39h52"/>
+        <path stroke="#86aafa" stroke-width="10" stroke-linecap="round" d="M45 55h16m13 0h16M45 71h10m-10 16h16"/>
+        <circle cx="97" cy="91" r="22" fill="#133669" stroke="#80ffe0" stroke-width="3"/>
+        <path d="M87 91l7 7 14-15" stroke="#80ffdc" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/>
+      </g>
+    </svg>
   </div>
+  <div>计划进度 <strong id="planRatio">—</strong></div>
   <small id="planCaption">同步任务中…</small>
 </section>
   <button aria-label="退出登录" onclick="doLogout()"><svg class="ui-icon" aria-hidden="true"><use href="#ui-exit"/></svg><span>退出登录</span></button>
@@ -527,7 +525,14 @@ input[type=checkbox],input[type=radio]{accent-color:var(--brand)}
 <nav class="jump" aria-label="快速定位"><a href="#xkSchedulePanel">周课表</a><a href="#taskPanel">任务</a><a href="#catalogPanel">课程库</a><a href="#activity">动态</a></nav>
 <div class="dual">
 <section class="panel" id="taskPanel">
-  <div class="panel-h"><svg class="ui-icon" aria-hidden="true"><use href="#ui-tasks"/></svg>选课任务 <span id="taskCount" class="sub"></span>
+  <!-- ICOMO / ずらし面 · https://icomo-ten.vercel.app/terms.html -->
+  <div class="panel-h"><svg class="panel-icon" viewBox="0 0 48 48" aria-hidden="true">
+    <path class="offset" d="M15 11L39 11A4 4 0 0 1 43 15L43 41A4 4 0 0 1 39 45L15 45A4 4 0 0 1 11 41L11 15A4 4 0 0 1 15 11Z"/>
+    <path d="M12 8L36 8A4 4 0 0 1 40 12L40 38A4 4 0 0 1 36 42L12 42A4 4 0 0 1 8 38L8 12A4 4 0 0 1 12 8Z"/>
+    <path d="M16 34L32 34"/>
+    <path d="M18 22L20.59 24.59A2 2 0 0 0 23.41 24.59L30 18"/>
+    <path fill="currentColor" stroke="none" d="M17.2 4L30.8 4A1.2 1.2 0 0 1 32 5.2L32 10.8A1.2 1.2 0 0 1 30.8 12L17.2 12A1.2 1.2 0 0 1 16 10.8L16 5.2A1.2 1.2 0 0 1 17.2 4Z"/>
+  </svg>选课任务 <span id="taskCount" class="sub"></span>
     <div class="panel-tools">
     <button onclick="restorePlan()"><svg class="ui-icon" aria-hidden="true"><use href="#ui-history"/></svg>恢复计划</button>
     <button type="button" aria-haspopup="dialog" title="调整选课顺序、设置组内上限或按空闲时间排课" onclick="openPlanTools('groups')">高级排课</button>
@@ -548,7 +553,12 @@ input[type=checkbox],input[type=radio]{accent-color:var(--brand)}
 </section>
 
 <section class="panel" id="catalogPanel">
-<div class="panel-h"><svg class="ui-icon" aria-hidden="true"><use href="#ui-books"/></svg>课程库 <span id="catLabel" class="sub">全部课程</span>
+<div class="panel-h"><svg class="panel-icon" viewBox="0 0 48 48" aria-hidden="true">
+    <path class="offset" d="M25.21 12.11L19.84 9.42A4 4 0 0 0 18.06 9L13 9A4 4 0 0 0 9 13L9 29A4 4 0 0 0 13 33L18.06 33A4 4 0 0 1 19.84 33.42L25.21 36.11A4 4 0 0 0 28.79 36.11L34.16 33.42A4 4 0 0 1 35.94 33L41 33A4 4 0 0 0 45 29L45 13A4 4 0 0 0 41 9L35.94 9A4 4 0 0 0 34.16 9.42L28.79 12.11A4 4 0 0 1 25.21 12.11Z"/>
+    <path d="M6 38L15.67 38A1.4 1.4 0 0 1 16.3 38.15L23.37 41.69A1.4 1.4 0 0 0 24.63 41.69L31.7 38.15A1.4 1.4 0 0 1 32.33 38L42 38"/>
+    <path d="M24 10L24 33.6"/>
+    <path d="M22.21 9.11L16.84 6.42A4 4 0 0 0 15.06 6L10 6A4 4 0 0 0 6 10L6 26A4 4 0 0 0 10 30L15.06 30A4 4 0 0 1 16.84 30.42L22.21 33.11A4 4 0 0 0 25.79 33.11L31.16 30.42A4 4 0 0 1 32.94 30L38 30A4 4 0 0 0 42 26L42 10A4 4 0 0 0 38 6L32.94 6A4 4 0 0 0 31.16 6.42L25.79 9.11A4 4 0 0 1 22.21 9.11Z"/>
+  </svg>课程库 <span id="catLabel" class="sub">全部课程</span>
 <div class="panel-tools">
 <button id="openPlannerMain"><svg class="ui-icon" aria-hidden="true"><use href="#ui-list"/></svg>离线挑课</button>
 <button id="saveCatalog" title="同步全部板块，保存到本机并下载一份目录">同步并导出目录</button>
@@ -590,7 +600,13 @@ input[type=checkbox],input[type=radio]{accent-color:var(--brand)}
 
 </section>
 <section class="panel" id="xkSchedulePanel">
-  <div class="panel-h"><svg class="ui-icon" aria-hidden="true"><use href="#ui-calendar"/></svg><span id="weekTitle">已选周课表</span><select id="personalTerm" aria-label="个人课表学期" hidden></select> <span class="sub" id="weekStatus"></span>
+  <div class="panel-h"><svg class="panel-icon" viewBox="0 0 48 48" aria-hidden="true">
+    <path class="offset" d="M13 11L41 11A4 4 0 0 1 45 15L45 41A4 4 0 0 1 41 45L13 45A4 4 0 0 1 9 41L9 15A4 4 0 0 1 13 11Z"/>
+    <path d="M6 18L42 18"/>
+    <path d="M10 8L38 8A4 4 0 0 1 42 12L42 38A4 4 0 0 1 38 42L10 42A4 4 0 0 1 6 38L6 12A4 4 0 0 1 10 8Z"/>
+    <path fill="currentColor" stroke="none" d="M16 23A3 3 0 0 1 16 29A3 3 0 0 1 16 23ZM24 23A3 3 0 0 1 24 29A3 3 0 0 1 24 23ZM32 23A3 3 0 0 1 32 29A3 3 0 0 1 32 23ZM16 31A3 3 0 0 1 16 37A3 3 0 0 1 16 31ZM24 31A3 3 0 0 1 24 37A3 3 0 0 1 24 31Z"/>
+    <path d="M16 6L16 10M32 6L32 10"/>
+  </svg><span id="weekTitle">已选周课表</span><select id="personalTerm" aria-label="个人课表学期" hidden></select> <span class="sub" id="weekStatus"></span>
     <button class="push" id="syncWeek" onclick="syncXkSchedule()"><svg class="ui-icon" aria-hidden="true"><use href="#ui-refresh"/></svg>同步课表</button>
     <button onclick="toggleXkPanel()" id="xkPanelToggle" aria-expanded="true">收起</button>
   </div>
