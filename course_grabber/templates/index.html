@@ -524,6 +524,7 @@ input[type=checkbox],input[type=radio]{accent-color:var(--brand)}
 <div class="health-strip hidden" id="healthStrip"></div>
 <nav class="jump" aria-label="快速定位"><a href="#xkSchedulePanel">周课表</a><a href="#taskPanel">任务</a><a href="#catalogPanel">课程库</a><a href="#activity">动态</a></nav>
 <div class="dual">
+<div class="dash-column">
 <section class="panel" id="taskPanel">
   <!-- ICOMO / ずらし面 · https://icomo-ten.vercel.app/terms.html -->
   <div class="panel-h"><svg class="panel-icon" viewBox="0 0 48 48" aria-hidden="true">
@@ -552,6 +553,7 @@ input[type=checkbox],input[type=radio]{accent-color:var(--brand)}
   </div>
 </section>
 
+<button type="button" class="panel-grip" aria-controls="taskList" aria-label="调整选课任务高度"></button>
 <section class="panel" id="catalogPanel">
 <div class="panel-h"><svg class="panel-icon" viewBox="0 0 48 48" aria-hidden="true">
     <path class="offset" d="M25.21 12.11L19.84 9.42A4 4 0 0 0 18.06 9L13 9A4 4 0 0 0 9 13L9 29A4 4 0 0 0 13 33L18.06 33A4 4 0 0 1 19.84 33.42L25.21 36.11A4 4 0 0 0 28.79 36.11L34.16 33.42A4 4 0 0 1 35.94 33L41 33A4 4 0 0 0 45 29L45 13A4 4 0 0 0 41 9L35.94 9A4 4 0 0 0 34.16 9.42L28.79 12.11A4 4 0 0 1 25.21 12.11Z"/>
@@ -599,6 +601,8 @@ input[type=checkbox],input[type=radio]{accent-color:var(--brand)}
 </div>
 
 </section>
+</div>
+<div class="dash-column">
 <section class="panel" id="xkSchedulePanel">
   <div class="panel-h"><svg class="panel-icon" viewBox="0 0 48 48" aria-hidden="true">
     <path class="offset" d="M13 11L41 11A4 4 0 0 1 45 15L45 41A4 4 0 0 1 41 45L13 45A4 4 0 0 1 9 41L9 15A4 4 0 0 1 13 11Z"/>
@@ -615,11 +619,12 @@ input[type=checkbox],input[type=radio]{accent-color:var(--brand)}
     <div id="xkCourseDetail" class="xk-course-detail"></div>
   </div>
 </section>
+<button type="button" class="panel-grip" aria-controls="xkSchedBody" aria-label="调整课表高度"></button>
 <section class="panel" id="activity">
   <div class="panel-h"><svg class="ui-icon" aria-hidden="true"><use href="#ui-pulse"/></svg>操作动态<button class="push" onclick="document.getElementById('logBox').replaceChildren()">清除</button></div>
   <div class="log-box" id="logBox" role="log"></div>
 </section>
-</div></div>
+</div></div></div>
 
 <div id="page-kbcx" class="hidden"><div class="panel">
 
@@ -890,6 +895,44 @@ async function showMain(health){
 }
 
 const workspace=document.getElementById('page-xk');
+for(const grip of workspace.querySelectorAll('.panel-grip')){
+  const body=document.getElementById(grip.getAttribute('aria-controls'));
+  const column=grip.parentElement;
+  const key='course-height-'+body.id;
+  grip.title=grip.getAttribute('aria-label')+' · 上下拖动或按 ↑ ↓，双击或按 Enter 恢复默认';
+  const height=()=>body.getBoundingClientRect().height;
+  function resize(height){
+    column.classList.toggle('resized',height!==null);
+    if(height===null)column.style.removeProperty('--body-height');
+    else column.style.setProperty('--body-height',Math.max(76,Math.min(1600,height))+'px');
+  }
+  function save(){
+    try{
+      if(column.classList.contains('resized'))localStorage.setItem(key,height());
+      else localStorage.removeItem(key);
+    }catch{}
+  }
+  try{
+    const saved=Number(localStorage.getItem(key));
+    if(Number.isFinite(saved)&&saved>0)resize(saved);
+  }catch{}
+  grip.onpointerdown=e=>{
+    if(e.button!==0||!e.isPrimary)return;
+    const offset=height()-e.pageY;
+    grip.setPointerCapture(e.pointerId);
+    grip.onpointermove=move=>{
+      if(move.pointerId===e.pointerId)resize(offset+move.pageY);
+    };
+  };
+  grip.onlostpointercapture=()=>{grip.onpointermove=null;save()};
+  grip.ondblclick=()=>{resize(null);save()};
+  grip.onkeydown=e=>{
+    if(!['ArrowUp','ArrowDown','Enter',' '].includes(e.key))return;
+    e.preventDefault();
+    resize(e.key==='ArrowUp'?height()-16:e.key==='ArrowDown'?height()+16:null);
+    save();
+  };
+}
 const tour=document.getElementById('workTour');
 const tourSteps=[
   ['#xkSchedulePanel .panel-h','先看上课时间','非选课期可切换学期，点「同步课表」查看个人课表。选课开放后，这里显示目标学期的已选课程。'],
