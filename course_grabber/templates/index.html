@@ -350,11 +350,32 @@ input[type=checkbox],input[type=radio]{accent-color:var(--brand)}
   <button aria-label="离线挑课" onclick="document.getElementById('openPlanner').click()"><svg class="ui-icon" aria-hidden="true"><use href="#ui-list"/></svg><span>离线挑课</span></button>
   <button aria-label="显示设置" onclick="document.getElementById('displayOptions').showModal()"><svg class="ui-icon" aria-hidden="true"><use href="#ui-tune"/></svg><span>显示设置</span></button>
 </div>
-<div class="rail-spacer"></div>
+<div class="rail-spacer">
+  <svg class="term-art" viewBox="0 0 154 142" fill="none" aria-hidden="true">
+    <defs>
+      <linearGradient id="paper" x2=".6" y2="1"><stop stop-color="white"/><stop offset="1" stop-color="#bbd6ff"/></linearGradient>
+    </defs>
+    <g class="tile-base"><rect x="43" y="32" width="80" height="88" rx="13" transform="rotate(15 83 76)" fill="#43cdba"/></g>
+    <g class="tile-middle"><rect x="36" y="25" width="80" height="88" rx="13" fill="#5085fa" stroke="#84afff"/></g>
+    <g class="tile-top">
+      <rect x="28" y="18" width="80" height="88" rx="13" fill="url(#paper)" stroke="white"/>
+      <path stroke="#416dc9" stroke-width="5" stroke-linecap="round" d="M45 17v9m46-9v9M42 39h52"/>
+      <path stroke="#86aafa" stroke-width="10" stroke-linecap="round" d="M45 55h16m13 0h16M45 71h10m-10 16h16"/>
+      <circle cx="97" cy="91" r="22" fill="#133669" stroke="#80ffe0" stroke-width="3"/>
+      <path d="M87 91l7 7 14-15" stroke="#80ffdc" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/>
+    </g>
+  </svg>
+</div>
 <section class="rail-stats" aria-label="计划进度">
   <span>计划进度</span>
-  <strong id="planRatio">—</strong>
-  <div class="plan-track"><div id="planProgress"></div></div>
+  <div class="plan-dial">
+    <svg viewBox="0 0 112 112" aria-hidden="true">
+      <circle cx="56" cy="56" r="53" stroke="#aecaff99" stroke-dasharray="1 4.55"/>
+      <circle cx="56" cy="56" r="44" stroke="#d2e5ff24" stroke-width="8"/>
+      <circle id="planProgress" cx="56" cy="56" r="44" pathLength="100" stroke="#63f0ce" stroke-width="8" stroke-linecap="round" stroke-dasharray="100" stroke-dashoffset="100" transform="rotate(-90 56 56)"/>
+    </svg>
+    <strong id="planRatio">—</strong>
+  </div>
   <small id="planCaption">同步任务中…</small>
 </section>
   <button aria-label="退出登录" onclick="doLogout()"><svg class="ui-icon" aria-hidden="true"><use href="#ui-exit"/></svg><span>退出登录</span></button>
@@ -955,7 +976,7 @@ function renderWorkspaceStatus(){
   const completed=tasks.filter(task=>task.status==='success').length;
   const summary=monitorSummary();
   document.getElementById('planRatio').textContent=completed+' / '+count;
-  document.getElementById('planProgress').style.transform='scaleX('+(count?completed/count:0)+')';
+  document.getElementById('planProgress').style.strokeDashoffset=100-(count?completed/count*100:0);
   document.getElementById('planCaption').textContent=count?'已选上 '+completed+' 门':'尚未添加课程';
   const status=document.getElementById('workspaceState');
   status.dataset.state=syncFailed?'error':monitoring?'running':'idle';

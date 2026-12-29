@@ -69,12 +69,13 @@ dialog::backdrop{background:#080b1088}
 .health-strip .hs-refresh{min-height:24px}
 .hs-refresh+.hs-refresh{margin-left:0}
 .dual{display:grid;grid-template-columns:minmax(0,1.14fr) minmax(0,1fr);grid-template-rows:auto 1fr auto;gap:12px;min-height:calc(100dvh - 178px)}
-.dual>.panel{min-width:0;border-radius:9px;border-color:var(--border);box-shadow:0 1px 2px #10265508,0 4px 14px #10265504}
+.dual>.panel{min-width:0;border-radius:13px;border-color:var(--border);box-shadow:0 1px 2px #10265508,0 4px 14px #10265504}
 .panel-h{font-size:15px;flex-wrap:wrap;padding:10px 16px;min-height:50px}
 .ui-icon{display:inline-block;vertical-align:middle;flex:none;width:16px;height:16px;stroke:currentColor;stroke-width:1.75;stroke-linecap:round;stroke-linejoin:round;fill:none}
 .panel-h>.ui-icon{width:18px;height:18px;color:var(--brand)}
-#taskPanel>.panel-h>.ui-icon{color:var(--ok)}
-#xkSchedulePanel>.panel-h>.ui-icon{color:var(--warn)}
+:is(#taskPanel,#catalogPanel,#xkSchedulePanel)>.panel-h>.ui-icon{box-sizing:border-box;width:30px;height:30px;padding:6px;border-radius:9px;background:linear-gradient(145deg,#598bff,#254fc2);color:white;box-shadow:inset 0 1px #ffffff59,0 2px 5px #112d5921}
+#taskPanel>.panel-h>.ui-icon{background:linear-gradient(145deg,#1fbea3,#067563)}
+#xkSchedulePanel>.panel-h>.ui-icon{background:linear-gradient(145deg,#f5a944,#c46117)}
 :is(button,.login-note)>.ui-icon{margin-right:6px;vertical-align:-3px}
 .tabs .ui-icon{width:17px;height:17px}
 .login-card{padding:32px;border-radius:16px;box-shadow:0 16px 64px #08152b12}
@@ -88,6 +89,7 @@ body:has(#loginSec:not(.hidden)){background:radial-gradient(ellipse at 50% 0,var
 .panel-h button:not(.btn-pri),.nav-actions>button:not(.focus-launch),.health-strip .hs-refresh{background:transparent;color:var(--text-2);border-color:transparent}
 .health-strip .hs-refresh{font-size:12px;min-height:28px}
 .health-strip.hs-ok{background:transparent;border:0;padding:0 4px}
+.hs-ok b{font-size:14px}
 .health-strip.hs-warn{background:var(--warn-soft);border-color:color-mix(in srgb,var(--warn) 26%,transparent)}
 .health-strip span{overflow-wrap:anywhere}
 .entry-action{margin-top:12px;background:var(--brand-soft);color:var(--brand);border-color:transparent;padding:7px 14px}
@@ -103,7 +105,7 @@ body:has(#loginSec:not(.hidden)){background:radial-gradient(ellipse at 50% 0,var
 #termForm button{padding:8px 16px}
 @media(max-width:410px){.term-fields{grid-template-columns:1fr}}
 .hs-ok>b+span:before,.task-state:before{content:"";width:6px;height:6px;border-radius:50%;display:inline-block;background:currentColor;margin-right:6px;vertical-align:2px}
-.hs-ok>b+span:before{color:var(--ok)}
+.hs-ok>b+span:before{color:var(--ok);box-shadow:0 0 0 3px var(--ok-soft)}
 #activity .log-box:empty:before{content:"开始或停止监控、变更计划后，记录会显示在这里。";color:var(--text-2);font:13px var(--font)}
 #activity .log-box div{display:grid;grid-template-columns:auto 1fr;gap:12px;font:13px/1.65 var(--font)}
 .log-box time{font-family:var(--mono);color:var(--text-3)}
@@ -325,21 +327,24 @@ body:has(#loginSec:not(.hidden)){background:radial-gradient(ellipse at 50% 0,var
 body{--rail:178px}
 .topnav{background:var(--surface);border-bottom:1px solid var(--border)}
 .topnav,#mainWrap{margin-left:var(--rail)}
-.rail{position:fixed;inset:0 auto 0 0;width:var(--rail);background:linear-gradient(180deg,#192b47,#101d33);color:#eaf1ff;display:flex;flex-direction:column;gap:4px;padding:12px;overflow-y:auto;z-index:8}
+.rail{position:fixed;inset:0 auto 0 0;width:var(--rail);background:radial-gradient(ellipse 130% 40% at 0 0,#304e99,transparent),linear-gradient(#14264e,#101b36);color:#eaf1ff;display:flex;flex-direction:column;gap:4px;padding:12px;overflow-y:auto;z-index:8}
 .rail .wordmark{height:44px;flex:none;padding-left:10px;gap:12px;letter-spacing:2px}
 .rail .wordmark img{filter:drop-shadow(0 2px 4px #07183155)}
 .rail-label{font-size:11px;letter-spacing:1px;color:#9fafce;margin:22px 12px 6px}
 .tabs,.rail-tools{display:flex;flex-direction:column;gap:4px;align-items:stretch}
 .rail button{display:flex;align-items:center;gap:12px;background:transparent;border:0;color:#cad5eb;min-height:40px;padding:0 12px;border-radius:8px;font-size:14px;white-space:nowrap}
 .rail .ui-icon{display:block;margin:0;width:18px;height:18px}
-.rail button.act{background:#295cb4;box-shadow:inset 0 1px #ffffff21;color:white;font-weight:600}
+.rail button.act{background:linear-gradient(110deg,#306ee6,#5354ce);box-shadow:inset 0 1px #ffffff21;color:white;font-weight:600}
 @media(hover:hover){.rail button:enabled:hover:not(.act){background:#ffffff12;color:white}}
-.rail-spacer{flex:1}
-.rail-stats{flex:none;padding:16px 10px 14px;border-block:1px solid #ffffff21;font-size:12px;color:#d1deef;margin:12px 0 6px}
-.rail-stats strong{float:right;font-size:14px;line-height:18px;color:white;font-variant-numeric:tabular-nums}
-.rail-stats small{font-size:12px;color:#acbdd6}
-.plan-track{height:4px;border-radius:6px;overflow:hidden;background:#ffffff26;margin:12px 0 8px}
-#planProgress{height:100%;background:#75d8bb;transform-origin:left;transform:scaleX(0)}
+.rail-spacer{flex:1;position:relative}
+.term-art{position:absolute;inset:0;margin:auto;width:100%;height:100%;max-height:154px;filter:drop-shadow(0 8px 10px #06123355)}
+@media(max-width:1100px),(max-height:820px){.term-art{display:none}}
+.compact-rail .term-art{display:none}
+.rail-stats{flex:none;padding:16px 6px;border:1px solid #a7cdff3b;border-radius:18px;font-size:13px;text-align:center;color:#e2f2ff;margin:12px 0;background:radial-gradient(ellipse at 90% 110%,#137a8d99,transparent 65%),linear-gradient(145deg,#294e9e,#182958)}
+.plan-dial{position:relative;display:grid;place-items:center;width:110px;aspect-ratio:1;margin:10px auto}
+.plan-dial svg{position:absolute;inset:0;fill:none}
+.rail-stats strong{font-size:19px;line-height:1;font-variant-numeric:tabular-nums;color:white}
+.rail-stats small{font-size:12px;color:#cae6ff}
 .toolbar{display:flex;align-items:center;gap:10px;width:100%;padding:10px 18px;min-height:60px;background:var(--surface)}
 .toolbar h1{font-size:17px;font-weight:600;margin-right:10px;letter-spacing:.3px}
 #foldRail,.exit-mobile{background:none;border:0;padding:6px;color:var(--text-2)}
@@ -381,6 +386,13 @@ kbd{font:11px var(--mono);background:var(--surface);border:1px solid var(--borde
 .toastify:before{content:'✓';display:grid;place-items:center;flex:none;width:22px;height:22px;background:var(--ok-soft);color:var(--ok);border-radius:50%;font-weight:700}
 .toastify.plan-error:before{content:'!';color:var(--err);background:var(--err-soft)}
 .toastify .toast-close{background:transparent;color:var(--text-2);padding:4px;border:0;min-width:32px;min-height:32px;margin-left:auto;font-size:12px}
+.tile-top{transform-origin:68px 62px;transform:rotate(-12deg)}
+body:has(#page-xk[data-view=arrange]) .tile-top{transform:translateX(-8px) rotate(-21deg)}
+body:has(#page-xk[data-view=monitor]) .tile-top{transform:translate(8px,4px) rotate(5deg)}
+body:has(#page-xk[data-view=arrange]) .tile-base{transform:translateX(7px)}
+.task-state.running:before{box-shadow:0 0 0 3px var(--brand-soft)}
+@keyframes tracking{from{box-shadow:0 0 0 0 currentColor}to{box-shadow:0 0 0 6px transparent}}
+@keyframes deal{from{opacity:0;translate:32px 8px}}
 @media(prefers-reduced-motion:no-preference){
   .toastify{transition:opacity .15s,translate .18s cubic-bezier(.2,.8,.2,1),bottom .18s ease-out;translate:0 7px}
   .toastify.on{translate:0 0}
@@ -435,8 +447,18 @@ kbd{font:11px var(--mono);background:var(--surface);border:1px solid var(--borde
 @keyframes signal{0%,100%{box-shadow:0 0 0 0 transparent}50%{box-shadow:0 0 0 5px var(--ok-soft)}}
 @keyframes reveal{from{opacity:.4;transform:translateY(9px) scale(.99)}}
 @media(prefers-reduced-motion:no-preference){
-  .views:before,#planProgress{transition:transform .32s cubic-bezier(.2,.8,.15,1)}
-  #planProgress{transition:transform .22s ease-out}
+  .views:before,.term-art g{transition:transform 260ms cubic-bezier(.23,1,.32,1)}
+  .term-art .tile-base,.term-art .tile-middle,.term-art .tile-top{animation:deal 250ms cubic-bezier(.23,1,.32,1) backwards}
+  .term-art .tile-middle{animation-delay:50ms}
+  .term-art .tile-top{animation-delay:100ms}
+  .task-state.running:before{animation:tracking 2s ease-out infinite}
+  @media(hover:hover) and (pointer:fine){
+    .course-row [data-view-index]:hover svg{translate:0 2px}
+    .course-row [data-view-index] svg{transition:translate 150ms ease-out,transform 160ms ease-out}
+    .hs-refresh .ui-icon{transition:transform 250ms cubic-bezier(.23,1,.32,1)}
+    .hs-refresh:hover .ui-icon{transform:rotate(-90deg)}
+  }
+  #planProgress{transition:stroke-dashoffset 280ms cubic-bezier(.23,1,.32,1)}
   #workspaceState[data-state=running]:before{animation:signal 2s ease-in-out infinite}
   #commands[open],.dual>.panel,.page:not(.hidden){animation:reveal .26s ease-out}
   .rail button .ui-icon,.toolbar .focus-launch{transition:transform .22s ease-out}
