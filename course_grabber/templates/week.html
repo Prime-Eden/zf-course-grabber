@@ -287,7 +287,8 @@ function renderXkMini(mode='regular'){
     resize();
     try{localStorage.setItem('week-scale',scale.value)}catch{}
   };
-  document.getElementById('weekStatus').textContent=visible.size+' 个时段';
+  const added=xkEvents.filter(e=>e.supplement).length;
+  document.getElementById('weekStatus').textContent=visible.size+' 个时段'+(added?' · 个人课表补充 '+added:'');
   bindWeekTools(table,mode,switchView);
   const weekMotion=matchMedia('(prefers-reduced-motion: no-preference)');
   table.onpointermove=e=>{

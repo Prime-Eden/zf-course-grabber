@@ -112,7 +112,8 @@ class BrowserSelectionTests(unittest.TestCase):
         blank.is_closed.return_value = False
         page = MagicMock(url=browser_selection.BASE_URL + courses.XK_INDEX)
         page.is_closed.return_value = False
-        button = page.locator.return_value
+        button = MagicMock(is_visible=AsyncMock(return_value=True))
+        page.locator.return_value.element_handle = AsyncMock(return_value=button)
         button.get_attribute = AsyncMock(return_value="chooseCourseZzxk('B','B','C')")
         button.is_enabled = AsyncMock(return_value=True)
         button.click = AsyncMock(side_effect=lambda **kw: clicked.set())
@@ -147,7 +148,8 @@ class BrowserSelectionTests(unittest.TestCase):
             blank.goto.assert_not_called()
             self.assertFalse(driver._pages)
             self.assertEqual(driver.request({'kch_id': 'slow'}, '', lambda _: False)[1], 'cancelled')
-            self.assertEqual(driver.request({'kch_id': 'slow', 'jxb_ids': 'B'}, '', lambda _: True)[1], 'page')
+            self.assertEqual(driver.request({'kch_id': 'slow', 'jxb_ids': 'B'}, '', lambda _: True)[1], 'missing_page')
+            button.click.assert_not_awaited()
             slow = pool.submit(driver.request, {'kch_id': 'slow'}, '', lambda _: True)
             try:
                 self.assertTrue(entered.wait(1))
@@ -165,6 +167,103 @@ class BrowserSelectionTests(unittest.TestCase):
         driver._open.assert_awaited_once()
         button.click.assert_awaited_once()
         self.assertEqual(len(owners), 1)
+
+    def test_browse_reuses_block_page_and_discards_timeout_without_click(self):
+        driver = browser_selection.BrowserSelection(self.jw, 2)
+        self.addCleanup(driver.close)
+        pages = [MagicMock(url=browser_selection.BASE_URL + courses.XK_INDEX, close=AsyncMock()) for _ in range(2)]
+        for page in pages:
+            page.is_closed.return_value = False
+        driver._context = SimpleNamespace(new_page=AsyncMock(side_effect=pages))
+        driver._read = AsyncMock(side_effect=[('[]', '', 0), TimeoutError(), ('[]', '', 0)])
+        def permit(commit):
+            return True
+        permit.browse_only = True
+        for cid, expected in [('A', ''), ('B', 'page_timeout'), ('B', '')]:
+            self.assertEqual(driver.request({'kch_id': cid}, '', permit)[1], expected)
+        self.assertEqual([c.args[0] for c in driver._read.await_args_list], [pages[0], *pages])
+        pages[0].close.assert_awaited_once()
+        self.assertEqual(driver.request({'kch_id':'B','jxb_ids':'J'}, '', permit)[1], 'missing_page')
+
+    def test_disconnected_browser_only_reopens_for_next_read(self):
+        driver = browser_selection.BrowserSelection(self.jw, 2)
+        self.addCleanup(driver.close)
+        driver._context = MagicMock()
+        old = driver._browser = Mock(is_connected=Mock(return_value=False), close=AsyncMock())
+        old_driver = driver._driver = SimpleNamespace(stop=AsyncMock())
+        driver._blank = MagicMock()
+        driver._pages[('old',)] = MagicMock()
+        page = MagicMock(close=AsyncMock())
+        async def opening():
+            driver._context = SimpleNamespace(new_page=AsyncMock(return_value=page))
+        driver._open = AsyncMock(side_effect=opening)
+        driver._read = AsyncMock(return_value=('[]', '', 0))
+        self.assertEqual(driver.request({'kch_id':'B','jxb_ids':'J'}, '', lambda _: True)[1], 'missing_page')
+        driver._open.assert_not_awaited()
+        self.assertEqual(driver.request({'kch_id':'B'}, '', lambda _: True)[0], '[]')
+        driver._open.assert_awaited_once()
+        old_driver.stop.assert_awaited_once()
+        self.assertNotIn(('old',), driver._pages)
+        self.assertIs(driver._read.await_args.args[0], page)
+
+    def test_action_identity_and_disconnect_after_click(self):
+        driver = browser_selection.BrowserSelection(self.jw, 1)
+        self.addCleanup(driver.close)
+        driver._context = MagicMock()
+        driver._check_scope = AsyncMock()
+        driver._browser = Mock(is_connected=Mock(return_value=True), close=AsyncMock())
+        button = MagicMock(is_enabled=AsyncMock(return_value=True))
+        async def disconnect(**kwargs):
+            driver._browser.is_connected.return_value = False
+            raise TimeoutError()
+        button.click = AsyncMock(side_effect=disconnect)
+        for visible, cid, error in [(False, 'A', 'class_action'), (True, 'B', 'class_action'),
+                                    (True, 'A', 'network')]:
+            page = MagicMock(url=browser_selection.BASE_URL + courses.XK_INDEX, close=AsyncMock())
+            page.is_closed.return_value = False
+            page.locator.return_value.element_handle = AsyncMock(return_value=button)
+            button.is_visible = AsyncMock(return_value=visible)
+            button.get_attribute = AsyncMock(return_value=f"chooseCourseZzxk('J','J','{cid}')")
+            driver._pages[(None,)*5 + ('A',)] = page
+            self.assertEqual(driver.request({'kch_id':'A','jxb_ids':'J'}, '', lambda _: True)[1], error)
+            page.close.assert_awaited_once()
+        button.click.assert_awaited_once()
+
+    def test_auto_expand_reply_arrives_before_click(self):
+        driver = browser_selection.BrowserSelection(self.jw, 1)
+        page = MagicMock()
+        locator = page.locator.return_value
+        locator.fill = locator.press = locator.wait_for = AsyncMock()
+        locator.filter.return_value.count = AsyncMock(return_value=0)
+        async def state():
+            listeners = dict(c.args for c in page.on.call_args_list)
+            url = browser_selection.BASE_URL + courses.XK_CLASSES
+            old = Mock(url=url, post_data='kch_id=A')
+            listeners['response'](SimpleNamespace(url=url, request=old, status=200, text=AsyncMock(return_value='stale')))
+            request = Mock(url=url, post_data='kch_id=A')
+            listeners['request'](request)
+            listeners['response'](SimpleNamespace(url=url, request=request, status=200, text=AsyncMock(return_value='[]')))
+            return '0'
+        locator.locator.return_value.input_value = AsyncMock(side_effect=state)
+        click = locator.locator.return_value.click = AsyncMock()
+        driver._check_scope = AsyncMock()
+        self.assertEqual(asyncio.run(driver._read(page, {'kch_id':'A'}, '', False, lambda: None))[0], '[]')
+        click.assert_not_awaited()
+
+    def test_login_response_takes_precedence_over_missing_controls(self):
+        driver = browser_selection.BrowserSelection(self.jw, 1)
+        self.addCleanup(driver.close)
+        page = MagicMock(url=browser_selection.BASE_URL + courses.XK_INDEX, close=AsyncMock())
+        page.is_closed.return_value = False
+        driver._context = SimpleNamespace(new_page=AsyncMock(return_value=page))
+        async def navigate(*args, **kwargs):
+            dict(c.args for c in page.on.call_args_list)['response'](SimpleNamespace(url=page.url, status=200,
+                text=AsyncMock(return_value='<form action="login_slogin.html"></form>')))
+            raise TimeoutError()
+        page.goto = AsyncMock(side_effect=navigate)
+        self.assertEqual(driver.request({'kch_id':'A'}, '', lambda _: True)[1], 'session')
+        page.goto.assert_awaited_once()
+        page.close.assert_awaited_once()
 
     def test_cancel_before_navigation_discards_blank_page(self):
         driver = browser_selection.BrowserSelection(self.jw, 1)

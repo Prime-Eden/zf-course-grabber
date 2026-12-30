@@ -66,13 +66,36 @@ class DashboardResizeTests(unittest.TestCase):
             page.route('**/api/course/*', detail)
             page.evaluate("""() => {
               renderResults({generation:2, browse_id:'same',term:{xnm:'2026',xqm:'12'},
-                courses:[{course_id:'C',kklxdm:'10',name:'数学'}]});
+                courses:[{course_id:'C',kklxdm:'10',name:'数学'},{course_id:'D',kklxdm:'10',name:'物理'}]});
               const button=document.querySelector('[data-view-index]');
               button.click();button.click();button.click();
             }""")
             page.get_by_text('合成教师').wait_for()
             self.assertEqual(len(calls), 1)
             self.assertIn('browse_id=same', calls[0])
+            page.locator('[data-view-index="1"]').click()
+            page.locator('#cls-1').get_by_text('合成教师').wait_for()
+            self.assertTrue(page.locator('#cls-0').is_visible())
+            self.assertEqual(len(calls), 2)
+
+    def test_append_confirms_only_new_task(self):
+        with self.dashboard() as page:
+            tasks = [dict(task_id=key, course_id=key, course_name=name, status=status,
+                          kklxdm='10', choices=[], attempts=0, interval=1, log=[])
+                     for key, name, status in [('A', '数学', 'running'), ('B', '物理', 'idle')]]
+            tasks[0]['monitor_phase'] = '2'
+            page.route('**/api/tasks', lambda route: route.fulfill(json=dict(
+                ok=True, monitoring=True, owner='demo', tasks=tasks, term=dict(xnm='2026', xqm='12'))))
+            page.evaluate('refreshTasks()')
+            page.locator('[data-append]').click()
+            courses = page.locator('#launchCourses').inner_text()
+            self.assertIn('物理', courses)
+            self.assertNotIn('数学', courses)
+            with page.expect_request('**/api/monitor/start') as request:
+                page.locator('#launchAccept').click()
+            plan = request.value.post_data_json
+            self.assertEqual((plan['append_id'], plan['phase']), ('B', '2'))
+            self.assertEqual(plan['task_ids'], ['A', 'B'])
 
     def test_fold_and_week_scale_survive_reload(self):
         with self.dashboard() as page:

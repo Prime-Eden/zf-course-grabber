@@ -32,9 +32,12 @@ class DropReselectTests(unittest.TestCase):
         self.manager.add_course('C1', kklxdm='10')
 
     def test_successful_drop_allows_new_manual_selection(self):
+        self.add_course()
         self.request.side_effect = ['{"flag":"1"}', '1', '{"flag":"1"}']
         first = self.select(xqm='1')
+        self.manager.tasks['C1'].status = courses.TaskStatus.SUCCESS
         self.assertTrue(self.manager.drop_course('J1', 'C1')['ok'])
+        self.assertEqual(self.manager.tasks['C1'].status, courses.TaskStatus.IDLE)
         second = self.select()
         self.assertEqual(second['flag'], '1')
         self.assertNotEqual(first['write_id'], second['write_id'])

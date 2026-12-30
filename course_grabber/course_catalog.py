@@ -96,6 +96,71 @@ def parse_selected(data):
     return {'courses': courses, 'total': len(courses)}
 
 
+
+def supplement_selected(selected, personal):
+    """Return unambiguously missing personal events for read-only display.
+
+    Match exact names (apart from whitespace), never infer main/child classes.
+    Partially overlapping or incomplete evidence is left to the caller to review;
+    no event is split, and no selection/drop identity is attached to a supplement.
+    """
+    if __package__:
+        from .schedule_recommendation import _meetings, _week_set
+    else:
+        from schedule_recommendation import _meetings, _week_set
+
+    def name(item):
+        value = item.get('name')
+        return re.sub(r'\s+', ' ', value).strip() if isinstance(value, str) else ''
+
+    def occupied(item):
+        values = dict(item)
+        if type(values.get('day')) is int:
+            values['day'] = str(values['day'])
+        try:
+            slots, uncertain = _meetings(values)
+        except (ValueError, TypeError):
+            return None
+        if uncertain or not slots:
+            return None
+        return {(day, period, week) for day, periods, weeks in slots
+                for period in periods for week in weeks}
+
+    by_name = {}
+    for item in selected:
+        if isinstance(item, dict) and name(item):
+            by_name.setdefault(name(item), []).append(item)
+    coverage = {}
+    for key, items in by_name.items():
+        identities = {item.get('course_id') for item in items}
+        if len(items) > 1 and (len(identities) != 1 or not all(identities)):
+            continue
+        known = [occupied(item) for item in items]
+        if all(slots is not None for slots in known):
+            coverage[key] = set().union(*known)
+
+    identity_fields = {'id', 'course_id', 'class_id', 'do_id', 'kch', 'kch_id',
+                       'jxb_id', 'do_jxb_id', 'jxb_ids', 'kklxdm'}
+    supplements = []
+    for item in personal:
+        if not isinstance(item, dict) or name(item) not in coverage:
+            continue
+        slots = occupied(item)
+        if slots is None:
+            continue
+        # Both representations are displayed/used by existing clients.
+        weeks, text_weeks = _week_set(item.get('weeks')), _week_set(item.get('weeks_str'))
+        if weeks is not None and text_weeks is not None and weeks != text_weeks:
+            continue
+        covered = coverage[name(item)]
+        if slots & covered:
+            continue
+        supplements.append({key: value for key, value in item.items()
+                            if key not in identity_fields})
+        covered.update(slots)
+    return supplements
+
+
 def filter_courses_by_keyword(rows, keyword):
     """本地关键词过滤 —— 教务侧过滤不可用，这里是唯一真正生效的一层。
 

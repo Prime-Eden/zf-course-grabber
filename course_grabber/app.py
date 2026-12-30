@@ -5,6 +5,7 @@ from schedule_recommendation import recommend_schedule, RecommendationError
 from time import perf_counter
 from courses import CourseManager, MONITOR_MIN_INTERVAL
 from browser_selection import BrowserSelection
+from course_catalog import supplement_selected
 import os, secrets, threading
 import hashlib
 import json
@@ -111,6 +112,8 @@ def _heartbeat_status(jw):
 
 def _selection_context(cm, data):
     context = cm._read_context()
+    if 'browse_id' in data and data['browse_id'] != context['browse_id']:
+        raise ValueError('登录、学期或选课轮次已变化，请同步课程列表')
     if data.get('generation') is not None and str(data['generation']) != str(context['generation']):
         raise ValueError('选课上下文已刷新，请重新查询后操作')
     if data.get('xnm') or data.get('xqm'):
@@ -316,13 +319,24 @@ def api_categories():
 
 @app.route('/api/selected', methods=['POST'])
 def api_selected():
-    _, cm = _cm()
+    jw, cm = _cm()
     if not cm:
         return jsonify({'ok': False, 'error': 'Not logged in'})
     d = request.json or {}
     try:
         # 学期以 manager 为准，消除各处硬编码默认值不一致
         result = cm.get_selected_courses(d.get('xnm'), d.get('xqm'))
+        if d.get('include_personal') is True and result.get('courses') and not result.get('error'):
+            term = result['term']
+            try:
+                personal = jw.get_schedule(term['xnm'], term['xqm'])
+                if personal['term'] != term:
+                    return jsonify(ok=False, error='个人课表学期变化，请重新同步')
+                result['supplements'] = supplement_selected(result['courses'], personal['courses'])
+            except ScheduleError:
+                result['supplement_error'] = '个人课表核对失败，实验时段可能不完整'
+            if _cm()[1] is not cm or not jw.logged_in or cm._term_info()['browse_id'] != result['browse_id']:
+                return jsonify(ok=False, error='登录或选课轮次已变化，请刷新状态')
         return jsonify({'ok': True, **result})
     except Exception as e:
         return jsonify({'ok': False, 'error': str(e)})
@@ -375,8 +389,6 @@ def api_course_detail(cid):
     try:
         context = _selection_context(cm, request.args)
         generation = context['generation']
-        if 'browse_id' in request.args and request.args['browse_id'] != context['browse_id']:
-            return jsonify(ok=False, error='登录、学期或选课轮次已变化，请同步课程列表')
         kk = request.args.get('kklxdm')
         if not cm._context_current(context):
             return jsonify(ok=False, generation=generation, error='选课上下文已失效，请刷新入口')
@@ -587,7 +599,8 @@ def api_course_select():
     # kklxdm 影响两件事：班级列表按板块鉴权、提交时 xkkz_id 必须与它配对。
     # 不传会让非 01 板块的课程查不到班级 / 提交被拒（B4，2026-09-11 实测）。
     kk = d.get('kklxdm') or cm._category_code(course_id, context)
-    detail = cm.get_course_detail(course_id, kklxdm=kk, context=context)
+    # 选课前必须在该课程独立页面查班，不复用只读板块页或浏览缓存。
+    detail = cm._fetch_class_list(course_id, kklxdm=kk, context=context)
     if detail.get('error') or detail.get('stale'):
         return jsonify(ok=False, error=detail.get('error') or 'stale',
                        message=detail.get('message') or '班级未刷新，请重新查询')
@@ -652,6 +665,9 @@ def api_monitor_start():
     if cm.tasks and data.get('owner') != _plan_owner(cm):
         return jsonify(ok=False, message='账号已变化，请刷新后核对计划')
     displayed = (data.get('xnm'), data.get('xqm'), data.get('task_ids'))
+    if 'append_id' in data:
+        ok, msg = cm.append_monitor(data['append_id'], data.get('phase'), displayed)
+        return jsonify(ok=ok, message=msg)
     ok, msg = cm.start_monitoring(data.get('phase'), data.get('confirmation'), displayed=displayed)
     if ok:
         # 监控初始化期间可能已换登录，不能重新启动旧会话的心跳。

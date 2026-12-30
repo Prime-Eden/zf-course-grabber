@@ -50,6 +50,18 @@ class MonitorScheduleTests(unittest.TestCase):
         self.assertEqual(delays[0], 0)
         return delays[1]
 
+    def test_page_timeout_only_rebuilds_twice(self):
+        self.manager.add_course('A', kklxdm='10')
+        self.manager.start_task('A')
+        run = self.manager._stop_events['A']
+        with patch.object(self.manager, '_fetch_class_list', return_value={'error':'page_timeout'}) as read, \
+                patch.object(run, 'wait', side_effect=[False, False, False, True]) as wait:
+            self.manager._watch_loop('A', run)
+        self.assertEqual(read.call_count, 3)
+        self.assertEqual([c.args[0] for c in wait.call_args_list], [0, 2, 4])
+        self.assertEqual(self.manager.tasks['A'].status, courses.TaskStatus.STOPPED)
+        self.session._req.assert_not_called()
+
     def test_zero_detail_stops_monitors_without_retry_or_write(self):
         self.session._req.return_value = '"0"'
         for cid in ('A', 'B'):

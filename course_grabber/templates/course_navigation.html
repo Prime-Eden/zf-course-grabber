@@ -1,8 +1,7 @@
 <style>
 #courseChanges{border-bottom:1px solid var(--border);padding:8px 12px;background:var(--raised);font-size:12px}
 #courseChanges[hidden]{display:none}
-#courseChanges header{display:flex;align-items:center;gap:8px;color:var(--text-2);margin-bottom:4px}
-#courseChanges header strong{font-size:12px;color:var(--text);font-weight:600}
+#courseChanges summary{cursor:pointer;color:var(--text-2);font-size:12px}
 #courseChanges ol{list-style:none;margin:0;padding:0;max-height:132px;overflow:auto;scrollbar-width:thin}
 #courseChanges li+li{border-top:1px solid var(--border)}
 #courseChanges button{width:100%;display:grid;grid-template-columns:minmax(0,1fr) auto;gap:3px 12px;align-items:center;min-height:44px;padding:6px 2px;text-align:left;border:0;background:none;border-radius:4px;font-size:12px}
@@ -18,12 +17,12 @@
 @media(hover:hover) and (pointer:fine){ #courseChanges button:enabled:hover{background:var(--brand-soft)}}
 @media(max-width:540px){ #courseChanges{padding-inline:10px}#courseChanges ol{max-height:116px}}
 </style>
-<section id="courseChanges" aria-label="最近任务变化" hidden>
-  <header><strong>最近变化</strong><span>本次会话</span></header>
+<details id="courseChanges" aria-label="最近任务变化" hidden>
+  <summary>最近变化</summary>
   <ol></ol>
   <p id="courseLocationStatus" role="status" aria-live="polite"></p>
   <span class="sr-only" id="courseChangesAnnouncement" role="status" aria-live="polite"></span>
-</section>
+</details>
 <button id="courseChangesOpen" type="button" aria-controls="courseChanges" hidden>最近变化</button>
 <script>
 function createCourseChangeTracker(stateLabel) {
@@ -185,13 +184,14 @@ window.courseNavigation = (() => {
     panel.hidden=!result.recent.length;
     open.hidden=panel.hidden;
     text(open,'最近变化 · '+result.recent.length);
+    text(panel.querySelector('summary'),open.textContent);
     if(focused?.isConnected && !focused.disabled && document.activeElement!==focused)focused.focus({preventScroll:true});
     if(result.count)text(announcement,result.recent[0].name+' · '+result.recent[0].text+
       (result.count>1?'，共 '+result.count+' 项变化。':'。'));
   }
   function clearNavigation(){
     cancelAnimationFrame(restoreFrame);cancelMotion();positions.clear();selected=null;changingView=false;
-    entries.clear();list.replaceChildren();panel.hidden=true;open.hidden=true;text(status,'');text(announcement,'');
+    entries.clear();list.replaceChildren();panel.open=false;panel.hidden=true;open.hidden=true;text(status,'');text(announcement,'');
   }
   function reset(){tracker.reset();clearNavigation()}
   // 复用任务主体和内部按钮，仅修改变化的文本与属性，避免轮询打断阅读和焦点。
@@ -230,6 +230,7 @@ window.courseNavigation = (() => {
   });
   document.addEventListener('visibilitychange',()=>{if(document.hidden)cancelMotion()});
   open.addEventListener('click',()=>{
+    panel.open=true;
     if(workspace.dataset.view==='arrange')setView('monitor');
     cancelAnimationFrame(restoreFrame);
     panel.scrollIntoView({block:'nearest',behavior:'instant'});

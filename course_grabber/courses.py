@@ -109,7 +109,14 @@ DROP_DEFAULTS = {
 
 VERIFICATION_MESSAGE = '教务拒绝访问或要求验证，请到官网核实后重新启动'
 PAGE_ERRORS = {
-    'page': '官网页面或班级与计划不符，请检查 Edge 窗口并重新查班',
+    'page': '后台教务页面加载或操作失败，请重新查班',
+    'page_closed': '后台查班页已关闭',
+    'page_timeout': '等待教务查班页面或班级响应超时',
+    'scope': '教务页面的学期、轮次或板块已变化，请刷新状态',
+    'block': '教务页面未找到当前课程板块，请同步列表',
+    'not_open': '教务页面未开放提交，请核对选课时间',
+    'class_action': '官网选课按钮不可用或班级标识不一致，请到官网核对已选课程',
+    'missing_page': '提交前查班页已失效，未点击选课，请重新查班',
     'playwright': '请先安装 requirements.txt 中的 Playwright 和 Microsoft Edge',
 }
 
@@ -443,7 +450,7 @@ class CourseManager(CourseDirectory):
 
     def _xk_req(self, path, method="POST", data=None, expect_json=False, urgent=False,
                 *, operation: Literal['read', 'write'] = 'read', stop_event=None, before_send=None,
-                retry=True):
+                retry=True, browse_only=False):
         """选课会话共享平台冷却。写入至多发送一次，cooldown 表示尚未发送。"""
         route = path.partition('?')[0]
         via_page = self.browser is not None and route in (XK_CLASSES, *XK_SELECT_CANDIDATES)
@@ -456,6 +463,7 @@ class CourseManager(CourseDirectory):
                     return False
                 return not commit or before_send is None or before_send()
 
+        permit.browse_only = browse_only
         for attempt in range(retries + 1):
             if time.perf_counter() < self._cooldown_until:
                 return False, None, paused
@@ -932,6 +940,31 @@ class CourseManager(CourseDirectory):
             elif self._eligible(cid, run, context):
                 run.active_round = self._round(context)
 
+    def append_monitor(self, task_id, phase, displayed):
+        """只启动用户刚核对的任务，不重建或重启原有监控。"""
+        with self._task_lock:
+            target = self._prepared_term() or (self.xnm, self.xqm)
+            if displayed != (*target, [t.task_id for t in self.tasks.values()]):
+                return False, '计划已变化，请重新核对追加课程'
+            active = [self._stop_events.get(cid) for cid, t in self.tasks.items()
+                      if t.status == TaskStatus.RUNNING]
+            user = getattr(self.session, 'username', None)
+            if not user or not self.risk_accepted or not active or phase not in ('2', '3') or any(
+                    not isinstance(run, MonitorRun) or run.is_set() or run.phase != phase or run.user != user
+                    for run in active):
+                return False, '原监控已停止或阶段变化，请刷新任务'
+            context = self._selection_context
+            if not self._context_current(context) or context['term'] != target or context['phase_error']:
+                return False, '正在核对学期和轮次，请稍后重试'
+            for cid, task in self.tasks.items():
+                if task.task_id != task_id or task.status not in (TaskStatus.IDLE, TaskStatus.STOPPED):
+                    continue
+                if (*target, cid) in self._writes or (*target, cid) in self._drops:
+                    return False, '已有选退记录，请先核对教务结果'
+                if self._start_run(cid, MonitorRun(user, phase, active[0].confirmation)):
+                    return True, '已追加监控'
+            return False, '该任务无法追加，请核对任务状态'
+
     def start_monitoring(self, phase='2', confirmation=None, *, displayed=None):
         with self._task_lock:
             if not self.tasks:
@@ -1083,6 +1116,7 @@ class CourseManager(CourseDirectory):
             self.browser.warm_up()
         # 首查由读闸门错峰，后续按实际发起时间计周期，不累加响应耗时。
         delay = 0
+        page_failures = 0
         while not stop_event.wait(delay):
             stop_event.read_started = None
             # 读重试耗尽或发生异常时，保留原来的至少两秒冷却。
@@ -1104,6 +1138,13 @@ class CourseManager(CourseDirectory):
                     delay = self._next_poll_delay(task, stop_event)
                 if result.get('context_changed'):
                     continue
+                page_failures = page_failures + 1 if result.get('page_retry') else 0
+                if page_failures:
+                    if page_failures <= 2:
+                        delay = max(delay, 2 ** page_failures)
+                        result['summary'] += f'，稍后重建查班页（{page_failures}/2）'
+                    else:
+                        result.update(stop_monitor=True, summary=result['summary']+'，恢复失败，请到官网核实')
                 task.attempt_count += 1
                 task.last_checked_at = self._now()
                 task.last_result = result.get("summary", "")
@@ -1172,6 +1213,8 @@ class CourseManager(CourseDirectory):
         classes = class_payload.get("classes", [])
         if not classes:
             err = class_payload.get('error', '') or ''
+            if err in ('page_timeout', 'page_closed'):
+                return {'grabbed': False, 'read_error': True, 'page_retry': True, 'summary': PAGE_ERRORS[err]}
             if err in PAGE_ERRORS:
                 return {'grabbed': False, 'stop_monitor': True, 'summary': PAGE_ERRORS[err]}
             if err:
@@ -1328,7 +1371,7 @@ class CourseManager(CourseDirectory):
             method="POST",
             expect_json=True,
             data=data,
-            before_send=begin_read, stop_event=run,
+            before_send=begin_read, stop_event=run, browse_only=use_cache,
         )
         if not ok:
             if err in PAGE_ERRORS:
@@ -1656,6 +1699,8 @@ class CourseManager(CourseDirectory):
         result = {'ok': False, **_write_error('network')}
         try:
             result = self._send_drop(data, before_send=commit_send)
+            if result.get('ok') is True and not result.get('outcome_unknown'):
+                self._invalidate_class_cache(key[2])
             return {**result, 'write_id': write_id}
         finally:
             with self._task_lock:
@@ -1673,6 +1718,12 @@ class CourseManager(CourseDirectory):
                                     and current['_jxb_id'] == data['jxb_ids']
                                     and (current['xnm'], current['xqm'], current['course_id']) == key):
                                 self._writes.pop(key)
+                                task = self.tasks.get(key[2])
+                                if task and (task.xnm, task.xqm) == key[:2] and task.status == TaskStatus.STOPPED:
+                                    task.status = TaskStatus.IDLE
+                                    task.last_result = ''
+                                    task.last_message = '已退选，重新选课需手动确认启动'
+                                    task.add_log(task.last_message)
                         self._drops.pop(key)
 
     def _send_drop(self, data, *, before_send):
@@ -1713,9 +1764,10 @@ class CourseManager(CourseDirectory):
             for cid, task in self.tasks.items():
                 row = task.to_dict()
                 run = self._stop_events.get(cid)
-                if (task.status == TaskStatus.RUNNING and isinstance(run, MonitorRun)
-                        and not run.is_set() and run.active_round is None):
-                    row['waiting_phase'] = run.phase
+                if task.status == TaskStatus.RUNNING and isinstance(run, MonitorRun) and not run.is_set():
+                    row['monitor_phase'] = run.phase
+                    if run.active_round is None:
+                        row['waiting_phase'] = run.phase
                 tasks.append(row)
             return {
                 "writes": writes,

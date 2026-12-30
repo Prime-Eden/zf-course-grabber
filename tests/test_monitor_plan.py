@@ -185,6 +185,20 @@ class MonitorPlanTests(unittest.TestCase):
         self.m._fetch_class_list.assert_not_called()
         self.session._req.assert_not_called()
 
+    def test_confirmed_append_preserves_original_run(self):
+        self.refresh('第二阶段', '2')
+        self.assertTrue(self.start())
+        original = self.m._stop_events['C']
+        self.m.add_course('D', kklxdm='10')
+        ids = [t.task_id for t in self.m.tasks.values()]
+        displayed = ('2026','3',ids)
+        self.assertFalse(self.m.append_monitor(ids[-1], '3', displayed)[0])
+        self.assertFalse(self.m.append_monitor(ids[-1], '2', ('2026','3',ids[:1]))[0])
+        self.assertTrue(self.m.append_monitor(ids[-1], '2', displayed)[0])
+        self.assertIs(self.m._stop_events['C'], original)
+        self.assertFalse(original.is_set())
+        self.assertFalse(self.m.append_monitor(ids[-1], '2', displayed)[0])
+
     def test_prepare_appends_without_replacing_existing_task(self):
         before = self.m.tasks['C']
         item = dict(course_id='D', kklxdm='10', target_jxb_id='J')

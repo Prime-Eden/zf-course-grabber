@@ -46,7 +46,7 @@ function rankName(i){return i?'备选 '+i:'首选'}
 renderLaunchCourses=plan=>{
   const {rows,timetableReady}=launchRows(plan,tasks);
   const list=document.getElementById('launchCourses');
-  list.innerHTML=rows.map(({task,choices})=>{
+  list.innerHTML=rows.filter(({task})=>!plan.append_id||task.task_id===plan.append_id).map(({task,choices})=>{
     const group=task.group_id?' · '+task.group_id+' 组限选 '+task.group_limit+' 门':'';
     const details=choices.map(({info,offline,warnings},i)=>
       '<div class="launch-choice"><b>'+rankName(i)+'</b><div>'+formatClassInfo(info)+

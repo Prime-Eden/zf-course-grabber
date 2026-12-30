@@ -118,6 +118,8 @@ body{margin:0;--brand:#3657c6;--brand-soft:#e9efff;--border:#ddd;--text:#222;--t
         self.assertEqual(preserved, [True, True, True, 30])
         self.page.evaluate("show([fixtureTask('A','success'),fixtureTask('B')])")
         self.assertEqual(self.page.locator('#courseChanges li').count(), 1)
+        self.assertTrue(self.page.locator('#courseChanges ol').is_hidden())
+        self.page.locator('#courseChanges summary').click()
         self.page.evaluate("""() => {
           window.change=document.querySelector('#courseChanges li'); window.mutations=[];
           new MutationObserver(records=>mutations.push(...records)).observe(change,{subtree:true,childList:true,attributes:true,characterData:true});
@@ -150,6 +152,7 @@ body{margin:0;--brand:#3657c6;--brand-soft:#e9efff;--border:#ddd;--text:#222;--t
         self.page.emulate_media(reduced_motion='no-preference')
         self.page.evaluate("show([fixtureTask('A')])")
         self.page.evaluate("show([fixtureTask('A','success')])")
+        self.page.locator('#courseChangesOpen').click()
         self.page.locator('#courseChanges button').click()
         self.assertEqual(self.page.evaluate('document.activeElement.dataset.taskId'), 'A')
         self.assertGreater(self.page.evaluate('document.getAnimations().length'), 0)
