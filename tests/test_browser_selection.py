@@ -108,6 +108,8 @@ class BrowserSelectionTests(unittest.TestCase):
         self.cm.browser = driver
         entered, clicked, release = Event(), Event(), Event()
         owners = set()
+        blank = MagicMock(url='about:blank')
+        blank.is_closed.return_value = False
         page = MagicMock(url=browser_selection.BASE_URL + courses.XK_INDEX)
         page.is_closed.return_value = False
         button = page.locator.return_value
@@ -123,6 +125,7 @@ class BrowserSelectionTests(unittest.TestCase):
         async def read(current, data, *args):
             owners.add(get_ident())
             if data['kch_id'] == 'slow':
+                self.assertIs(current, blank)
                 entered.set()
                 await wait_release()
                 return '[]', '', 0
@@ -130,7 +133,7 @@ class BrowserSelectionTests(unittest.TestCase):
 
         async def opening():
             owners.add(get_ident())
-            driver._context = SimpleNamespace(new_page=AsyncMock(side_effect=[MagicMock(), page]))
+            driver._context = SimpleNamespace(new_page=AsyncMock(side_effect=[blank, page]))
 
         driver._open = AsyncMock(side_effect=opening)
         driver._read = read
@@ -140,7 +143,11 @@ class BrowserSelectionTests(unittest.TestCase):
             driver.warm_up()
             driver.warm_up()
             driver._warming.result(1)
-            driver._context.new_page.assert_not_awaited()
+            driver._context.new_page.assert_awaited_once()
+            blank.goto.assert_not_called()
+            self.assertFalse(driver._pages)
+            self.assertEqual(driver.request({'kch_id': 'slow'}, '', lambda _: False)[1], 'cancelled')
+            self.assertEqual(driver.request({'kch_id': 'slow', 'jxb_ids': 'B'}, '', lambda _: True)[1], 'page')
             slow = pool.submit(driver.request, {'kch_id': 'slow'}, '', lambda _: True)
             try:
                 self.assertTrue(entered.wait(1))
@@ -158,6 +165,19 @@ class BrowserSelectionTests(unittest.TestCase):
         driver._open.assert_awaited_once()
         button.click.assert_awaited_once()
         self.assertEqual(len(owners), 1)
+
+    def test_cancel_before_navigation_discards_blank_page(self):
+        driver = browser_selection.BrowserSelection(self.jw, 1)
+        self.addCleanup(driver.close)
+        blank = MagicMock(url='about:blank', close=AsyncMock())
+        blank.is_closed.return_value = False
+        driver._context = SimpleNamespace(new_page=AsyncMock(return_value=blank))
+        driver._read = AsyncMock()
+        result = driver.request({'kch_id': 'A'}, '', lambda commit: not commit)
+        self.assertEqual(result[1], 'cancelled')
+        driver._read.assert_not_awaited()
+        blank.close.assert_awaited_once()
+        self.assertFalse(driver._pages)
 
     def test_same_page_serializes_and_rechecks_cancellation(self):
         driver = browser_selection.BrowserSelection(self.jw, 2)

@@ -31,6 +31,7 @@ class BrowserSelection:
         self._busy = set()
         self._jobs = set()
         self._warming = None
+        self._blank = None
 
     def _start(self, coro):
         # 仅在短锁内投递。Playwright 和异步锁都由同一线程使用。
@@ -81,8 +82,7 @@ class BrowserSelection:
         self._jobs.add(job)
         try:
             if data is None:
-                # 只预热空上下文，首次查班仍按原错误路径反馈。
-                await self._ensure_open()
+                await self._ensure_open(prewarm=True)
                 return
             key = tuple(data.get(k) for k in ('xkxnm', 'xkxqm', 'xklc', 'kklxdm', 'xkkz_id', 'kch_id'))
             async with self._available:
@@ -98,7 +98,7 @@ class BrowserSelection:
         finally:
             self._jobs.discard(job)
 
-    async def _ensure_open(self):
+    async def _ensure_open(self, prewarm=False):
         async with self._opening:
             if self._closed or not self.session.logged_in:
                 raise PageStop('session')
@@ -113,8 +113,12 @@ class BrowserSelection:
                     if not state['edge']:
                         raise PageStop('page')
                 await self._open()
+                # 仅在预热先到时建一张空页，不导航，也不占用任何课程的写入页面。
+                if prewarm and not self._closed and self.session.logged_in:
+                    self._blank = await self._context.new_page()
 
     async def _dispose(self):
+        self._blank = None
         self._pages.clear()
         try:
             if self._browser:
@@ -172,7 +176,9 @@ class BrowserSelection:
                     old = self._pages.pop(idle)
                     await old.close()
                 check()
-                page = await self._context.new_page()
+                page, self._blank = self._blank, None
+                if page is None or page.is_closed():
+                    page = await self._context.new_page()
             self._pages[key] = page
             if writing:
                 check()
@@ -203,6 +209,9 @@ class BrowserSelection:
             if not fresh:
                 check()
             if not permit(True):
+                if fresh:
+                    self._pages.pop(key)
+                    await page.close()
                 raise PageStop('cancelled')
             started = time.monotonic()
             try:
