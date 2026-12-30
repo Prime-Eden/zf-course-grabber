@@ -16,6 +16,9 @@ function taskHint(t) {
   switch (t.status) {
     case 'verification': return '请到教务官网核实访问状态，按页面提示完成验证，再核对已选课程。';
     case 'unknown': return '请先到教务官网核对已选课程，确认前请勿重复提交。';
+    case 'stopped':
+    case 'failed':
+      return t.attempts > 0 ? '如遇验证或提交结果不明，请先到教务官网核对已选课程，再决定是否重启。' : '';
     default: return '';
   }
 }

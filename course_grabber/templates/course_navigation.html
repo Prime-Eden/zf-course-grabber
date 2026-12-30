@@ -1,0 +1,240 @@
+<style>
+#courseChanges{border-bottom:1px solid var(--border);padding:8px 12px;background:var(--raised);font-size:12px}
+#courseChanges[hidden]{display:none}
+#courseChanges header{display:flex;align-items:center;gap:8px;color:var(--text-2);margin-bottom:4px}
+#courseChanges header strong{font-size:12px;color:var(--text);font-weight:600}
+#courseChanges ol{list-style:none;margin:0;padding:0;max-height:132px;overflow:auto;scrollbar-width:thin}
+#courseChanges li+li{border-top:1px solid var(--border)}
+#courseChanges button{width:100%;display:grid;grid-template-columns:minmax(0,1fr) auto;gap:3px 12px;align-items:center;min-height:44px;padding:6px 2px;text-align:left;border:0;background:none;border-radius:4px;font-size:12px}
+#courseChanges button strong{font-size:13px;font-weight:500;overflow-wrap:anywhere;color:var(--text)}
+#courseChanges button small{display:block;font-size:12px;color:var(--text-2);overflow-wrap:anywhere}
+#courseChanges button>span:last-child{font-size:12px;color:var(--brand);white-space:nowrap}
+#courseChanges button:disabled>span:last-child{color:var(--text-2)}
+#courseChanges button:focus-visible{outline:2px solid var(--brand);outline-offset:-2px}
+#courseLocationStatus{font-size:12px;color:var(--text-2);margin:0}
+#courseLocationStatus:empty{display:none}
+#courseChangesOpen{color:var(--brand);white-space:nowrap;flex-shrink:0}
+#courseChangesOpen[hidden]{display:none}
+@media(hover:hover) and (pointer:fine){ #courseChanges button:enabled:hover{background:var(--brand-soft)}}
+@media(max-width:540px){ #courseChanges{padding-inline:10px}#courseChanges ol{max-height:116px}}
+</style>
+<section id="courseChanges" aria-label="最近任务变化" hidden>
+  <header><strong>最近变化</strong><span>本次会话</span></header>
+  <ol></ol>
+  <p id="courseLocationStatus" role="status" aria-live="polite"></p>
+  <span class="sr-only" id="courseChangesAnnouncement" role="status" aria-live="polite"></span>
+</section>
+<button id="courseChangesOpen" type="button" aria-controls="courseChanges" hidden>最近变化</button>
+<script>
+function createCourseChangeTracker(stateLabel) {
+  let scope = '', initialized = false, previous = new Map(), recent = [], sequence = 0;
+  const idOf = task => String(task.task_id || task.course_id);
+  const copy = task => ({id:idOf(task), course_id:String(task.course_id), block:String(task.kklxdm || ''),
+    name:task.course_name || task.course_id, state:stateLabel(task),
+    signature:JSON.stringify([task.status, task.waiting_phase || '', !!task.prepared, stateLabel(task)])});
+  function reset() { scope=''; initialized=false; previous=new Map(); recent=[]; sequence=0; }
+  function observe(snapshot) {
+    const nextScope = JSON.stringify([snapshot.owner, snapshot.term.xnm, snapshot.term.xqm]);
+    const current = new Map(snapshot.tasks.map(task => { const row=copy(task); return [row.id,row]; }));
+    if (!initialized || scope !== nextScope) {
+      initialized=true; scope=nextScope; previous=current; recent=[];
+      return {reset:true, changed:true, count:0, recent:[]};
+    }
+    const changes=[];
+    for (const [id,row] of current) {
+      const old=previous.get(id);
+      if (!old || old.signature !== row.signature) changes.push({...row, text:old ? row.state : '加入计划 · '+row.state, removed:false});
+    }
+    for (const [id,row] of previous) if (!current.has(id)) changes.push({...row,text:'已移出计划',removed:true});
+    for (const change of changes) {
+      recent=recent.filter(row => row.id !== change.id);
+      recent.unshift({...change,event:++sequence});
+    }
+    // 删除后重新加入的新任务可能换了 task_id，旧变化仍须显示为不可定位。
+    recent=recent.slice(0,6).map(row => ({...row,removed:!current.has(row.id)}));
+    previous=current;
+    return {reset:false,changed:changes.length>0,count:changes.length,recent:recent.map(row=>({...row}))};
+  }
+  return {observe,reset};
+}
+
+window.courseNavigation = (() => {
+  const panel=document.getElementById('courseChanges');
+  const list=panel.querySelector('ol');
+  const status=document.getElementById('courseLocationStatus');
+  const announcement=document.getElementById('courseChangesAnnouncement');
+  const open=document.getElementById('courseChangesOpen');
+  const workspace=document.getElementById('page-xk');
+  const taskList=document.getElementById('taskList');
+  const searchList=document.getElementById('searchRes');
+  const reduced=matchMedia('(prefers-reduced-motion: reduce)');
+  const tracker=createCourseChangeTracker(taskState);
+  const positions=new Map(), entries=new Map(), animations=new Set();
+  let selected=null, restoreFrame=0, changingView=false;
+  taskList.before(panel);
+  document.querySelector('.statusbar')?.prepend(open);
+  // 本局部模板独立提供隐藏文字样式，避免依赖其他模块的工具类。
+  announcement.style.cssText='position:absolute;width:1px;height:1px;padding:0;overflow:hidden;clip-path:inset(50%);white-space:nowrap';
+  const text=(node,value)=>{if(node.textContent!==value)node.textContent=value};
+  const visible=node=>!!node && node.getClientRects().length>0;
+  function cancelMotion() { for(const animation of animations)animation.cancel(); animations.clear(); }
+  reduced.addEventListener('change',()=>{if(reduced.matches)cancelMotion()});
+  function emphasize(node) {
+    if (reduced.matches || document.hidden) return;
+    cancelMotion();
+    const animation=node.animate([{boxShadow:'inset 3px 0 var(--brand)',backgroundColor:'var(--brand-soft)'},
+      {boxShadow:'inset 0 0 transparent',backgroundColor:'transparent'}],{duration:240,easing:'ease-out'});
+    animations.add(animation);
+    animation.onfinish=()=>animations.delete(animation);
+  }
+  function identity(node) {
+    if (!node) return null;
+    return {id:node.dataset.taskId || '',course_id:node.dataset.courseId,block:node.dataset.courseBlock || '',kind:node.closest('#taskList')?'task':'catalog'};
+  }
+  function candidates() { return [...workspace.querySelectorAll('[data-course-id]')].filter(visible); }
+  function find(anchor) {
+    if (!anchor) return null;
+    const rows=candidates();
+    return (anchor.id && rows.find(row=>row.dataset.taskId===anchor.id)) ||
+      rows.find(row=>row.dataset.courseId===anchor.course_id && (row.dataset.courseBlock || '')===anchor.block) || null;
+  }
+  function capture() {
+    const focused=document.activeElement.closest('[data-course-id]');
+    const current=find(selected);
+    const inView=row=>{
+      const rect=row.getBoundingClientRect(), parent=row.closest('#taskList,#searchRes').getBoundingClientRect();
+      return rect.bottom>Math.max(parent.top,0) && rect.top<Math.min(parent.bottom,innerHeight);
+    };
+    if (focused && visible(focused) && inView(focused)) return identity(focused);
+    if (current && inView(current)) return identity(current);
+    return identity(candidates().find(inView));
+  }
+  function align(node,offset=88) {
+    const container=node.closest('#taskList,#searchRes');
+    const rect=node.getBoundingClientRect(), area=container.getBoundingClientRect();
+    container.scrollTop+=rect.top-area.top-8;
+    const target=node.getBoundingClientRect();
+    window.scrollBy({top:target.top-offset,behavior:'instant'});
+  }
+  function beforeView(view) {
+    changingView=view!==workspace.dataset.view;
+    if (!changingView) return;
+    cancelAnimationFrame(restoreFrame);
+    const anchor=capture();
+    if(anchor)selected=anchor;
+    positions.set(workspace.dataset.view,{anchor,y:scrollY,task:taskList.scrollTop,search:searchList.scrollTop});
+  }
+  function afterView(view) {
+    if(!changingView)return;
+    changingView=false;
+    cancelAnimationFrame(restoreFrame);
+    restoreFrame=requestAnimationFrame(()=>{
+      const position=positions.get(view);
+      taskList.scrollTop=position?.task || 0;
+      searchList.scrollTop=position?.search || 0;
+      if(!find(selected) && selected && view!=='monitor' && lastSearchData){
+        const rows=filteredCourses();
+        const index=rows.findIndex(row=>String(row.course_id||row.id)===selected.course_id && String(row.kklxdm||'')===selected.block);
+        if(index>=0){
+          const page=Math.floor(index/(searchPageSize||10))+1;
+          if(page!==searchPage){searchPage=page;renderResults(lastSearchData)}
+        }
+      }
+      const node=find(selected) || find(position?.anchor);
+      if(node){align(node);emphasize(node)}
+      else window.scrollTo({top:position?.y || 0,behavior:'instant'});
+    });
+  }
+  function locate(row) {
+    status.textContent='';
+    const task=[...taskList.querySelectorAll('[data-task-id]')].find(node=>node.dataset.taskId===row.id);
+    if (!task) {text(status,'该课程已不在当前计划中。');return}
+    cancelAnimationFrame(restoreFrame);
+    selected={id:row.id,course_id:row.course_id,block:row.block,kind:'task'};
+    if(workspace.dataset.view==='arrange')setView('monitor');
+    cancelAnimationFrame(restoreFrame);
+    align(task);
+    task.focus({preventScroll:true});
+    emphasize(task);
+  }
+  function observe(snapshot) {
+    if (!snapshot.owner || !snapshot.term?.xnm || !snapshot.term?.xqm) { reset(); return; }
+    const result=tracker.observe(snapshot);
+    if (result.reset) { clearNavigation(); }
+    if (!result.changed) return;
+    const focused=panel.contains(document.activeElement)?document.activeElement:null;
+    const present=new Set();
+    let prior=null;
+    for(const row of result.recent){
+      present.add(row.id);
+      let entry=entries.get(row.id);
+      if(!entry){
+        const item=document.createElement('li'),button=document.createElement('button'),copy=document.createElement('span');
+        const name=document.createElement('strong'),state=document.createElement('small'),action=document.createElement('span');
+        button.type='button';copy.append(name,state);button.append(copy,action);item.append(button);
+        entry={item,button,name,state,action};entries.set(row.id,entry);
+      }
+      text(entry.name,row.name);text(entry.state,row.text);text(entry.action,row.removed?'已移出':'定位课程');
+      entry.button.disabled=row.removed;
+      entry.button.onclick=()=>locate(row);
+      const next=prior?prior.nextSibling:list.firstChild;
+      if(next!==entry.item)list.insertBefore(entry.item,next);
+      prior=entry.item;
+    }
+    for(const [id,entry]of entries)if(!present.has(id)){entry.item.remove();entries.delete(id)}
+    panel.hidden=!result.recent.length;
+    open.hidden=panel.hidden;
+    text(open,'最近变化 · '+result.recent.length);
+    if(focused?.isConnected && !focused.disabled && document.activeElement!==focused)focused.focus({preventScroll:true});
+    if(result.count)text(announcement,result.recent[0].name+' · '+result.recent[0].text+
+      (result.count>1?'，共 '+result.count+' 项变化。':'。'));
+  }
+  function clearNavigation(){
+    cancelAnimationFrame(restoreFrame);cancelMotion();positions.clear();selected=null;changingView=false;
+    entries.clear();list.replaceChildren();panel.hidden=true;open.hidden=true;text(status,'');text(announcement,'');
+  }
+  function reset(){tracker.reset();clearNavigation()}
+  // 复用任务主体和内部按钮，仅修改变化的文本与属性，避免轮询打断阅读和焦点。
+  function patchTaskList(container,html){
+    const template=document.createElement('template');template.innerHTML=html;
+    const old=new Map([...container.children].map(node=>[node.dataset.taskId,node]));
+    const keep=new Set();let prior=null;
+    function patch(node,next){
+      if(node.nodeType!==Node.ELEMENT_NODE){if(node.data!==next.data)node.data=next.data;return}
+      for(const attr of [...node.attributes])if(attr.name!=='open'&&!next.hasAttribute(attr.name))node.removeAttribute(attr.name);
+      for(const attr of [...next.attributes])if(attr.name!=='open'&&node.getAttribute(attr.name)!==attr.value)node.setAttribute(attr.name,attr.value);
+      let child=node.firstChild;
+      for(const desired of [...next.childNodes]){
+        if(!child){node.append(desired);continue}
+        const following=child.nextSibling;
+        if(child.nodeType!==desired.nodeType || child.nodeName!==desired.nodeName)child.replaceWith(desired);
+        else patch(child,desired);
+        child=following;
+      }
+      while(child){const next=child.nextSibling;child.remove();child=next}
+    }
+    for(const desired of [...template.content.children]){
+      const node=old.get(desired.dataset.taskId)||desired;
+      if(node!==desired)patch(node,desired);
+      const next=prior?prior.nextSibling:container.firstChild;
+      if(next!==node)container.insertBefore(node,next);
+      keep.add(node);prior=node;
+    }
+    for(const node of [...container.children])if(!keep.has(node))node.remove();
+  }
+  workspace.addEventListener('focusin',event=>{
+    const node=event.target.closest('[data-course-id]');if(node)selected=identity(node);
+  });
+  workspace.addEventListener('click',event=>{
+    const node=event.target.closest('[data-course-id]');if(node)selected=identity(node);
+  });
+  document.addEventListener('visibilitychange',()=>{if(document.hidden)cancelMotion()});
+  open.addEventListener('click',()=>{
+    if(workspace.dataset.view==='arrange')setView('monitor');
+    cancelAnimationFrame(restoreFrame);
+    panel.scrollIntoView({block:'nearest',behavior:'instant'});
+    (list.querySelector('button:enabled') || list.querySelector('button'))?.focus({preventScroll:true});
+  });
+  return {observe,reset,beforeView,afterView,patchTaskList};
+})();
+</script>

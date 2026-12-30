@@ -19,6 +19,8 @@ assert.equal(taskState({status:'running', prepared:true, waiting_phase:'2'}), '�
 assert.equal(taskState({status:'unknown', waiting_phase:'2'}), '结果未知');
 assert.match(taskHint({status:'unknown'}), /勿重复提交/);
 assert.match(taskHint({status:'verification'}), /教务官网/);
+assert.match(taskHint({status:'stopped', attempts:1}), /核对已选课程/);
+assert.equal(taskHint({status:'stopped', attempts:0}), '');
 assert.equal(taskHint({status:'success'}), '');
 """
         subprocess.run(['node', '-'], input=(source.read_text(encoding='utf-8') + checks).encode(),

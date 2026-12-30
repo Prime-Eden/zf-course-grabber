@@ -1090,11 +1090,13 @@ document.addEventListener('click',e=>{
 
 const viewButtons=document.querySelectorAll('.views button');
 function setView(view){
+  window.courseNavigation?.beforeView(view);
   clearClassPreview();
   if(xkCollapsed)toggleXkPanel();
   workspace.dataset.view=view;
   for(const button of viewButtons)button.setAttribute('aria-pressed',String(button.dataset.view===view));
-  window.scrollTo({top:0});
+  if(window.courseNavigation)window.courseNavigation.afterView(view);
+  else window.scrollTo({top:0});
 }
 for(const button of viewButtons)button.onclick=()=>setView(button.dataset.view);
 
@@ -1224,7 +1226,7 @@ function navTo(page,load=true){
   clearClassPreview();
   activePage=page;document.querySelectorAll('.topnav .tab').forEach(t=>t.classList.toggle('act',t.dataset.page===page));document.querySelectorAll('[id^="page-"]').forEach(p=>p.classList.add('hidden'));const el=document.getElementById('page-'+page);if(el)el.classList.remove('hidden');if(page==='xk'&&load)doSearch();if(page==='kbcx')loadSchedule();if(page==='ks')loadExams();if(page==='cj')loadScores()}
 
-async function doLogout(){try{await fetch('/api/logout',{method:'POST'})}catch(e){}location.reload()}
+async function doLogout(){window.courseNavigation?.reset();try{await fetch('/api/logout',{method:'POST'})}catch(e){}location.reload()}
 
 // 只读取本机任务快照，不调整教务请求间隔。
 document.addEventListener('visibilitychange',()=>{
@@ -1386,7 +1388,7 @@ c.innerHTML=notice+head+columns+courses.map((co,i)=>{const cid=co.course_id||co.
   const classCount=co.class_count?esc(co.class_count)+' 个班':'班级待查';
   const meta=[co.location,co.credit&&co.credit+' 学分'].filter(Boolean).join(' · ');
   const detail=[co.teacher,co.time,co.group,co.reselect?"学期或班号有变化，请重新选班":""].filter(Boolean).map(esc).join(' · ');
-  return'<div class="course-row"><div class="course-item" title="'+esc(meta)+'">'+
+  return'<div class="course-row" data-course-id="'+esc(cid)+'" data-course-block="'+esc(co.kklxdm||'')+'"><div class="course-item" title="'+esc(meta)+'">'+
     '<div class="course-info"><div class="c-name">'+esc(co.name||'')+'</div>'+
     (detail?'<div class="c-meta">'+detail+'</div>':'')+'</div>'+
     '<span class="course-code">'+esc(co.course_code||cid)+'</span><span class="class-count">'+classCount+'</span>'
@@ -1646,6 +1648,7 @@ async function readTasks(save){
     const target=tasks.find(t=>t.prepared)||d.term;
     displayedPlan={owner:d.owner,xnm:target.xnm,xqm:target.xqm,task_ids:tasks.map(t=>t.task_id)};
     renderTasks();updateMonUI();
+    window.courseNavigation?.observe(d);
     if(save){
       const savedTerm=!tasks.length&&lastPlan?.owner===d.owner?lastPlan:target;
       const {xnm,xqm}=savedTerm;
@@ -1695,7 +1698,7 @@ function renderTasks(){
     const time=t.last_checked_at&&t.attempts?campusClock.format(t.last_checked_at*1000):'—';
     const tid=esc(t.task_id||t.course_id);
     const logs=(t.log||[]).slice(-60).map(esc).join('\n');
-    return '<article class="task-item"><div><b>'+esc(t.course_name||'未命名课程')+'</b>'+
+    return '<article class="task-item" tabindex="-1" data-task-id="'+tid+'" data-course-id="'+esc(t.course_id)+'" data-course-block="'+esc(t.kklxdm||'')+'"><div><b>'+esc(t.course_name||'未命名课程')+'</b>'+
       '<span class="task-state '+(t.status==='running'&&t.waiting_phase?'waiting':esc(t.status))+'">'+esc(taskState(t))+'</span>'+
       '<div class="task-fields">'+
       (t.group_id?'<small>组 '+esc(t.group_id)+' · 已选 '+tasks.filter(x=>x.group_id===t.group_id&&x.status==='success').length+' / '+esc(t.group_limit)+' · '+tasks.filter(x=>x.group_id===t.group_id).length+' 门候选</small>':'')+
@@ -1714,7 +1717,8 @@ function renderTasks(){
   const active=document.activeElement;
   const focusedTask=active.closest('#taskList [data-tid]')?.dataset.tid;
   const focusedRemove=active.closest('#taskList [data-remove]')?.dataset.remove;
-  c.innerHTML=html;
+  if(window.courseNavigation)window.courseNavigation.patchTaskList(c,html);
+  else c.innerHTML=html;
   c.querySelectorAll('details').forEach(el=>{
     el.open=positions.has(el.dataset.tid);
     if(el.open)el.querySelector('pre').scrollTop=positions.get(el.dataset.tid);
@@ -2311,6 +2315,7 @@ window.addEventListener('DOMContentLoaded',initPlanner);
 {% include 'week.html' %}
 {% include 'focus.html' %}
 {% include 'plan_tools.html' %}
+{% include 'course_navigation.html' %}
 </body>
 
 </html>
