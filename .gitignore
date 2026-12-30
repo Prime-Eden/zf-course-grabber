@@ -25,3 +25,6 @@ publish.zip
 /generated/
 graphify-out/
 .workbuddy/
+
+# 本地自用关闭公开版赞赏弹窗(course_grabber/.no_sponsor)
+course_grabber/.no_sponsor

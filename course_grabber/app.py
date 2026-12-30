@@ -121,7 +121,12 @@ def _selection_context(cm, data):
 
 @app.route('/')
 def index():
-    return render_template('index.html')
+    # 公开版才显示自愿赞赏弹窗；本地放 .no_sponsor 即关闭，删掉 sponsor.js 可完全移除
+    sponsor_enabled = (
+        os.path.isfile(os.path.join(app.static_folder, 'sponsor_qr.png'))
+        and not os.path.isfile(os.path.join(app.root_path, '.no_sponsor'))
+    )
+    return render_template('index.html', sponsor_enabled=sponsor_enabled)
 
 
 def _public_catalog(data):
