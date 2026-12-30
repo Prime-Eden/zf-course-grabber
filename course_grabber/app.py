@@ -228,20 +228,21 @@ def local_catalog():
     return response
 
 
-@app.route('/api/login', methods=['POST'])
-def api_login():
-    """仅使用教务 HTTPS 直连登录。"""
+@app.route('/api/login', methods=['POST'], defaults={'portal': False})
+@app.route('/api/login/cas', methods=['POST'], defaults={'portal': True})
+def api_login(portal=False):
     global _login_in_progress
     d = request.json or {}
     if not d.get('username') or not d.get('password'):
-        return jsonify(ok=False, error='请输入学号和教务密码')
+        return jsonify(ok=False, error='请输入学号和数字门户密码' if portal else '请输入学号和教务密码')
     with _login_lock:
         if _login_in_progress:
             return jsonify(ok=False, error='登录请求正在处理，请稍候')
         _login_in_progress = True
     try:
         jw = JW_Session()
-        if not jw.login_by_requests(d['username'], d['password']):
+        login = jw.login_by_cas if portal else jw.login_by_requests
+        if not login(d['username'], d['password']):
             return jsonify(ok=False, error=jw._login_error or '未能登录教务系统，请稍后再试')
         _install_manager(jw)
         return jsonify({'ok': True})
@@ -650,13 +651,14 @@ def api_grab_accept_risk():
     cm.risk_accepted = True
     return jsonify({'ok': True, 'message': '已确认抢课风险'})
 
-@app.route('/api/monitor/start', methods=['POST'])
-def api_monitor_start():
+@app.route('/api/monitor/review', methods=['POST'], defaults={'review': True})
+@app.route('/api/monitor/start', methods=['POST'], defaults={'review': False})
+def api_monitor_start(review=False):
     jw, cm = _cm()
     if not cm:
         return jsonify({'ok': False, 'error': 'Not logged in'})
     # 风险门：未确认前不允许启动自动抢课（心跳也不启动，避免半开状态）
-    if not cm.risk_accepted:
+    if not review and not cm.risk_accepted:
         return jsonify({'ok': False, 'error': 'risk_not_accepted',
                         'message': '请先确认抢课风险提示（自动提交选课请求）后再启动'})
     data = request.get_json(silent=True) or {}
@@ -665,6 +667,8 @@ def api_monitor_start():
     if cm.tasks and data.get('owner') != _plan_owner(cm):
         return jsonify(ok=False, message='账号已变化，请刷新后核对计划')
     displayed = (data.get('xnm'), data.get('xqm'), data.get('task_ids'))
+    if review:
+        return jsonify(cm.review_monitor(data.get('phase'), displayed))
     if 'append_id' in data:
         ok, msg = cm.append_monitor(data['append_id'], data.get('phase'), displayed)
         return jsonify(ok=ok, message=msg)

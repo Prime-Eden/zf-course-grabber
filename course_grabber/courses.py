@@ -649,8 +649,21 @@ class CourseManager(CourseDirectory):
 
     def _term_info(self):
         context = self._selection_context
+        current = self._context_current(context)
+        suggested = None
+        if current and not context['phase_error'] and not context['closed']:
+            phase = context['phase']
+            fields = context['fields']
+            if phase in ('2', '3'):
+                suggested = phase
+            elif not phase and fields.get('xklcmc', '').strip() in {
+                    '2': ('第2轮', '第二轮'), '3': ('第3轮', '第三轮')
+            }.get(fields.get('xklc'), ()):
+                # 轮次只作表单建议，不改变提交所需的本轮确认。
+                suggested = fields['xklc']
         return {'xnm': self.xnm, 'xqm': self.xqm,
-                'browse_id': context['browse_id'] if self._context_current(context) else None,
+                'suggested_phase': suggested,
+                'browse_id': context['browse_id'] if current else None,
                 'generation': self._selection_generation,
                 'source': context['source'] if context and context['generation'] == self._selection_generation else 'stale',
                 'ready': self._context_current(context, write=True)}
@@ -964,6 +977,30 @@ class CourseManager(CourseDirectory):
                 if self._start_run(cid, MonitorRun(user, phase, active[0].confirmation)):
                     return True, '已追加监控'
             return False, '该任务无法追加，请核对任务状态'
+
+    def review_monitor(self, phase, displayed):
+        """核对开放轮次，签发一次性确认，不接受风险或启动任务。"""
+        context = self._selection_context
+        if (context and context['open'] and not context['phase']
+                and self._now() - context['started'] >= SELECTION_REFRESH_INTERVAL / 2):
+            self._init_selection(force=True)
+        with self._task_lock:
+            context = self._selection_context
+            user = getattr(self.session, 'username', None)
+            target = self._prepared_term() or (self.xnm, self.xqm)
+            if (not user or phase not in ('2', '3') or not self.tasks
+                    or displayed != (*target, [t.task_id for t in self.tasks.values()])):
+                return dict(ok=False, message='计划已变化，请刷新后核对阶段和课程')
+            if not context or not context['open'] or context['phase']:
+                return dict(ok=True)
+            if (not self._context_current(context, write=True) or context['phase_error']
+                    or context['term'] != target):
+                return dict(ok=False, message='请刷新入口并核对学期和轮次')
+            self._start_generation += 1
+            self._phase_prompt = (user, phase, context['generation'], self._start_generation,
+                                  tuple(self.tasks.items()))
+            return dict(ok=True, confirmation=self._start_generation,
+                        round_hint='教务仅标明轮次，请核实目标阶段' + self._round_description(context['fields']))
 
     def start_monitoring(self, phase='2', confirmation=None, *, displayed=None):
         with self._task_lock:

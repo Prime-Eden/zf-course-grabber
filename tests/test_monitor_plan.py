@@ -357,6 +357,39 @@ class MonitorPlanTests(unittest.TestCase):
             self.assertTrue(self.m._submit_select('C', {'jxb_id': 'B'})['outcome_unknown'])
             self.session._req.assert_not_called()
 
+    def test_phase_suggestion_does_not_authorize_submission(self):
+        for label, number, expected in [('第二阶段', '1', '2'), ('第3轮', '3', '3'),
+                                        ('第2轮', '3', None), ('未知', '2', None)]:
+            self.refresh(label, number)
+            self.assertEqual(self.m._term_info()['suggested_phase'], expected)
+        self.refresh('第2轮', '2')
+        self.assertEqual(self.m._term_info()['suggested_phase'], '2')
+        self.m.risk_accepted = False
+        plan = ('2026', '3', [self.m.tasks['C'].task_id])
+        sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'course_grabber'))
+        self.addCleanup(sys.path.pop, 0)
+        with patch('builtins.open', mock_open(read_data='offline-test-key')):
+            import app
+        with patch.object(app, '_cm', return_value=(self.session, self.m)):
+            client = app.app.test_client()
+            body = dict(owner=app._plan_owner(self.m), xnm=plan[0], xqm=plan[1], task_ids=plan[2], phase='2')
+            preview = client.post('/api/monitor/review', json=body).get_json()
+        self.assertIn('第2轮', preview['round_hint'])
+        self.assertFalse(self.m.risk_accepted)
+        self.assertFalse(self.m._stop_events)
+        self.session._req.assert_not_called()
+        self.m.risk_accepted = True
+        self.assertTrue(self.start(confirmation=preview['confirmation'], displayed=plan))
+        self.assertTrue(self.poll()['grabbed'])
+
+    def test_review_cannot_authorize_a_new_round(self):
+        self.refresh('第2轮', '2')
+        plan = ('2026', '3', [self.m.tasks['C'].task_id])
+        preview = self.m.review_monitor('2', plan)
+        self.refresh('第3轮', '3')
+        self.assertFalse(self.start(confirmation=preview['confirmation'], displayed=plan))
+        self.assertFalse(self.m._stop_events)
+
     def test_confirmation_expires_and_is_consumed_once(self):
         self.refresh('不明轮次')
         self.assertFalse(self.start())

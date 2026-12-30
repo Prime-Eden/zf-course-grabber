@@ -533,12 +533,7 @@ class JW_Session:
                                      '教务返回了登录页，请在教务官网检查是否需要验证')
                 return False
             if landing in ('/xtgl/index_initMenu.html', '/index', _SELECTION_PATH) and resp.text.strip():
-                self.logged_in = True
-                self.username = username
-                cookies = [{'name': c.name, 'value': c.value, 'domain': c.domain, 'path': c.path or '/'} for c in self.sess.cookies]
-                self._save_session(cookies, username)
-                self.start_heartbeat()
-                return True
+                return self._finish_login(username)
             self._login_error = '未进入教务首页，请在教务官网确认登录状态'
         except requests.Timeout:
             self._login_error = '连接教务系统超时，请检查校园网连接'
@@ -547,6 +542,32 @@ class JW_Session:
         except Exception:
             self._login_error = '教务登录请求未完成，请检查网络或稍后再试'
         return False
+
+    def _finish_login(self, username):
+        cookies = [{'name': c.name, 'value': c.value, 'domain': c.domain, 'path': c.path or '/'}
+                   for c in self.sess.cookies]
+        self._save_session(cookies, username)
+        self.logged_in = True
+        self.username = username
+        self.start_heartbeat()
+        return True
+
+    def login_by_cas(self, username, password):
+        if __package__:
+            from .cas_login import login_cas
+        else:
+            from cas_login import login_cas
+        self._login_error = ''
+        with requests.Session() as portal:
+            portal.headers.update({'User-Agent': UA})
+            ok, message, _ = login_cas(portal, username, password)
+            if not ok:
+                self._login_error = message
+                return False
+            for cookie in portal.cookies:
+                if cookie.domain.lstrip('.') == 'ijw.hzcu.edu.cn':
+                    self.sess.cookies.set_cookie(cookie)
+        return self._finish_login(username)
 
     def restore_from_session_file(self):
         """仅恢复直连会话，旧 HTTP 会话也固定通过 HTTPS 校验。"""

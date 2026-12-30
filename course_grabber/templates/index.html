@@ -47,6 +47,7 @@ a{color:var(--brand);text-decoration:none}
 .login-card .login-note,#bootHint{font-size:13px;line-height:1.65;color:var(--text-2);margin-bottom:16px}
 #loginErr{line-height:1.65;overflow-wrap:anywhere;white-space:pre-line;font-size:13px}
 #loginBtn{width:100%;height:42px;font-size:15px}
+#loginMethod{width:100%;height:42px;margin-bottom:16px}
 #loginBtn:disabled{opacity:.65;cursor:wait}
 .login-help{display:block;margin-top:16px;text-align:center;color:var(--brand);font-size:13px}
 
@@ -460,13 +461,18 @@ input[type=checkbox],input[type=radio]{accent-color:var(--brand)}
 <section id="loginSec" class="login-card" aria-labelledby="loginTitle">
   <div class="login-brand"><strong class="wordmark"><img src="/static/kexu.ico" width="32" height="32" alt="">课序</strong><button class="theme-switch" title="切换深浅主题" aria-label="切换深浅主题" onclick="changeTheme()"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><circle cx="12" cy="12" r="9"/><path fill="currentColor" d="M12 3a9 9 0 0 1 0 18Z"/></svg></button></div>
   <h2 id="loginTitle">登录教务系统</h2>
-  <p class="login-note"><svg class="ui-icon" aria-hidden="true"><use href="#ui-lock"/></svg>通过 HTTPS 直连教务，本机不保存密码。</p>
+  <p class="login-note"><svg class="ui-icon" aria-hidden="true"><use href="#ui-lock"/></svg>通过 HTTPS 直连学校，本机不保存密码。</p>
   <div id="bootHint" role="status">正在检查登录状态…</div>
   <div id="loginErr" class="alert alert-err hidden" role="alert"></div>
   <form onsubmit="event.preventDefault();doLogin()" method="post">
+    <label for="loginMethod">登录方式</label>
+    <select id="loginMethod">
+      <option value="direct">教务系统登录</option>
+      <option value="cas">统一身份认证（数字门户密码）</option>
+    </select>
     <label for="uname">学号 / 工号</label>
     <input type="text" id="uname" autocomplete="username" required>
-    <label for="pwd">教务密码</label>
+    <label for="pwd" id="pwdLabel">教务密码</label>
     <input type="password" id="pwd" autocomplete="current-password" required>
     <button class="btn btn-pri" id="loginBtn" type="submit" disabled>登录</button>
   </form>
@@ -864,21 +870,28 @@ async function refreshAll(force=true){
   return h;
 }
 
+const loginMethod=document.getElementById('loginMethod');
+loginMethod.onchange=()=>{
+  document.getElementById('pwdLabel').textContent=loginMethod.value==='cas'?'数字门户密码':'教务密码';
+  document.getElementById('pwd').value='';
+  document.getElementById('loginErr').classList.add('hidden');
+};
 async function doLogin(){
   const btn=document.getElementById('loginBtn'), pwd=document.getElementById('pwd');
   const username=document.getElementById('uname').value.trim();
   if(btn.disabled)return;
-  if(!username||!pwd.value){showErr('请输入学号和教务密码');return}
+  const portal=loginMethod.value==='cas';
+  if(!username||!pwd.value){showErr('请输入学号和'+document.getElementById('pwdLabel').textContent);return}
   document.getElementById('loginErr').classList.add('hidden');
-  btn.disabled=true;
+  loginMethod.disabled=btn.disabled=true;
   btn.textContent='正在登录…';
   try{
-    const r=await fetch('/api/login',{method:'POST',headers:{'Content-Type':'application/json'},
+    const r=await fetch(portal?'/api/login/cas':'/api/login',{method:'POST',headers:{'Content-Type':'application/json'},
       body:JSON.stringify({username,password:pwd.value})});
     const d=await r.json();
     if(!d.ok){
       const msg=d.error||'教务系统未确认登录。';
-      showErr(/用户名或密码不正确|密码不正确/.test(msg)?
+      showErr(!portal&&/用户名或密码不正确|密码不正确/.test(msg)?
         '教务系统提示账号或密码不正确。\n请先在官网核对，避免连续重试。':msg);
       pwd.focus();
       return;
@@ -886,7 +899,7 @@ async function doLogin(){
     loggedIn=true;
     await showMain();
   }catch(e){showErr('无法连接本地助手，请检查服务是否运行。')}
-  finally{pwd.value='';btn.disabled=false;btn.textContent='登录'}
+  finally{pwd.value='';loginMethod.disabled=btn.disabled=false;btn.textContent='登录'}
 }
 
 let resumePlanner=new URLSearchParams(location.search).get('planner')==='1';
@@ -1723,6 +1736,12 @@ async function readTasks(save){
     const lastPlan=displayedPlan;
     const target=tasks.find(t=>t.prepared)||d.term;
     displayedPlan={owner:d.owner,xnm:target.xnm,xqm:target.xqm,task_ids:tasks.map(t=>t.task_id)};
+    const scope=JSON.stringify([d.owner,target.xnm,target.xqm,d.term.browse_id,d.term.suggested_phase]);
+    if(scope!==phaseScope||!tasks.length){
+      phaseScope=scope;
+      const suggestion=target.xnm===d.term.xnm&&target.xqm===d.term.xqm?d.term.suggested_phase:null;
+      for(const option of phaseOptions)option.checked=option.value===suggestion;
+    }
     renderTasks();updateMonUI();
     window.courseNavigation?.observe(d);
     if(save){
@@ -1862,18 +1881,19 @@ function logAdd(msg){
   if(atEnd)box.scrollTop=box.scrollHeight;
 }
 
-let starting=false,renderLaunchCourses;
+let starting=false,renderLaunchCourses,phaseScope;
 const phaseOptions=document.querySelectorAll('#targetPhase input');
 const selectedPhase=()=>document.querySelector('#targetPhase :checked')?.value;
 function confirmLaunch(plan,round=null){
   const dialog=document.getElementById('launchDialog');
-  document.getElementById('launchTitle').textContent=round?'请核实当前选课阶段':'确认开启自动选课';
+  document.getElementById('launchTitle').textContent=plan.append_id?'确认追加监控':'确认开启自动选课';
   document.getElementById('launchScope').textContent=termLabel(plan)+' · 第'+plan.phase+'阶段 · '+(plan.append_id?'仅追加下列课程，原监控继续':'全部 '+tasks.length+' 门');
   renderLaunchCourses(plan);
-  document.getElementById('launchNotice').textContent=round?
-    (round.message||'教务未标明阶段。')+'\n请先核实当前为第'+plan.phase+'阶段。本次仅监控本轮，有余量时自动提交，关窗或换轮后停止。':
-    '请保持登录并让助手持续运行。指定阶段开放后将自动查询余量并提交选课。若已开放，将立即开始。需要另选实验班的课程请在教务官网完成，助手不会代选子课程。';
-  document.getElementById('launchAccept').textContent=round?'已核实，启动本轮':'确认自动选课';
+  document.getElementById('launchNotice').textContent=(round?
+    round+'。确认后仅监控本轮，有余量时自动提交，关闭或换轮后停止。':
+    '指定阶段开放后将自动查询余量并提交选课。若已开放，将立即开始。')+
+    '需要另选实验班的课程请在教务官网完成，助手不会代选子课程。';
+  document.getElementById('launchAccept').textContent=round?'确认本轮自动选课':'确认自动选课';
   dialog.returnValue='';
   dialog.showModal();
   return new Promise(resolve=>dialog.addEventListener('close',()=>resolve(dialog.returnValue==='accept'),{once:true}));
@@ -1887,18 +1907,18 @@ async function startMon(appendId){
   error.textContent='';
   starting=true;
   try{
-    if(!await confirmLaunch(plan))return;
+    updateMonUI();
+    const review=appendId?{ok:true}:await taskPost('monitor/review',plan);
+    if(!review.ok)throw Error(review.message||'无法核对选课阶段');
+    if(Number.isInteger(review.confirmation))plan.confirmation=review.confirmation;
+    if(!await confirmLaunch(plan,review.round_hint))return;
     updateMonUI();
     if(!riskAccepted){
       const ad=await taskPost('grab/accept-risk',{});
       if(!ad.ok)throw Error(ad.error||'风险确认失败');
       riskAccepted=true;
     }
-    let d=await taskPost('monitor/start',plan);
-    if(Number.isInteger(d.confirmation)){
-      if(!await confirmLaunch(plan,d))return;
-      d=await taskPost('monitor/start',{...plan,confirmation:d.confirmation});
-    }
+    const d=await taskPost('monitor/start',plan);
     if(!d.ok){if(d.error==='risk_not_accepted')riskAccepted=false;throw Error(d.message||'启动失败')}
     monitoring=true;
     await refreshTasks();
@@ -2397,11 +2417,10 @@ function initPlanner(){
       dialog.close();
       if(activePage!=='xk')navTo('xk',false);
       setView('overview');
-      for(const option of phaseOptions)option.checked=false;
       updateMonUI();
       planNotice(result.message+(skipped?'。已在计划或未选班的 '+skipped+' 门保持不变。':''));
       el('taskPanel').scrollIntoView({block:'nearest'});
-      phaseOptions[0].focus();
+      (selectedPhase()?el('startBtn'):phaseOptions[0]).focus();
     }catch(e){warning.textContent=e.message}
     finally{button.disabled=false;button.textContent='确认加入计划'}
   };

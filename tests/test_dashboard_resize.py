@@ -78,6 +78,42 @@ class DashboardResizeTests(unittest.TestCase):
             self.assertTrue(page.locator('#cls-0').is_visible())
             self.assertEqual(len(calls), 2)
 
+    def test_portal_login_uses_only_selected_endpoint(self):
+        with self.dashboard() as page:
+            page.route('**/api/health*', lambda route: route.fulfill(json=dict(logged_in=False)))
+            page.route('**/api/login*', lambda route: route.fulfill(json=dict(ok=False, error='登录失败')))
+            page.reload()
+            page.locator('#pwd').fill('direct-example')
+            page.locator('#loginMethod').select_option('cas')
+            self.assertEqual(page.locator('#pwd').input_value(), '')
+            page.locator('#uname').fill('demo')
+            page.locator('#pwd').fill('portal-example')
+            with page.expect_request('**/api/login/cas'):
+                page.locator('#pwd').press('Enter')
+
+    def test_suggested_round_needs_only_one_dialog(self):
+        with self.dashboard() as page:
+            task = dict(task_id='A', course_id='A', course_name='数学', status='idle',
+                        kklxdm='10', choices=[], attempts=0, interval=1, log=[])
+            page.route('**/api/tasks', lambda route: route.fulfill(json=dict(
+                ok=True, monitoring=False, owner='demo', tasks=[task],
+                term=dict(xnm='2026', xqm='12', suggested_phase='2', browse_id='current'))))
+            page.route('**/api/monitor/review', lambda route: route.fulfill(json=dict(
+                ok=True, confirmation=7, round_hint='第2轮')))
+            page.evaluate('refreshTasks()')
+            self.assertEqual(page.evaluate('selectedPhase()'), '2')
+            page.locator('#startBtn').click()
+            page.locator('#launchDialog').wait_for()
+            self.assertIn('第2轮', page.locator('#launchNotice').inner_text())
+            with page.expect_request('**/api/monitor/start') as request:
+                page.locator('#launchAccept').click()
+            plan = request.value.post_data_json
+            self.assertEqual((plan['phase'], plan['confirmation']), ('2', 7))
+            page.locator('#launchDialog').wait_for(state='hidden')
+            page.locator('#targetPhase input[value="3"]').check()
+            page.evaluate('refreshTasks()')
+            self.assertEqual(page.evaluate('selectedPhase()'), '3')
+
     def test_append_confirms_only_new_task(self):
         with self.dashboard() as page:
             tasks = [dict(task_id=key, course_id=key, course_name=name, status=status,
