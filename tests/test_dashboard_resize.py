@@ -1,5 +1,6 @@
 import shutil
 import unittest
+from contextlib import contextmanager
 from pathlib import Path
 
 from jinja2 import Environment, FileSystemLoader
@@ -12,7 +13,8 @@ except ImportError:
 
 @unittest.skipUnless(sync_playwright, '需要 Playwright')
 class DashboardResizeTests(unittest.TestCase):
-    def test_independent_splitters_and_reset(self):
+    @contextmanager
+    def dashboard(self):
         templates = Path(__file__).resolve().parents[1] / 'course_grabber/templates'
         html = Environment(loader=FileSystemLoader(templates), autoescape=True).get_template('index.html').render()
         with sync_playwright() as pw:
@@ -34,17 +36,30 @@ class DashboardResizeTests(unittest.TestCase):
 
             page.route('**/*', respond)
             page.goto('http://offline.test/')
+            page.get_by_text('从课程库选班').wait_for()
+            try:
+                yield page
+            finally:
+                browser.close()
+
+    def drag(self, page, handle, dx=0, dy=0):
+        handle.scroll_into_view_if_needed()
+        box = handle.bounding_box()
+        x = round(box['x'] + box['width'] / 2)
+        y = round(box['y'] + box['height'] / 2)
+        page.mouse.move(x, y)
+        page.mouse.down()
+        page.mouse.move(x + dx, y + dy, steps=5)
+        page.mouse.up()
+
+    def widths(self, page):
+        return page.locator('.dual').evaluate(
+            'el=>getComputedStyle(el).gridTemplateColumns.split(" ").map(parseFloat)')
+
+    def test_independent_splitters_and_reset(self):
+        with self.dashboard() as page:
             left = page.get_by_role('button', name='调整选课任务高度')
             right = page.get_by_role('button', name='调整课表高度')
-
-            def drag(handle, dy):
-                handle.scroll_into_view_if_needed()
-                box = handle.bounding_box()
-                y = round(box['y'] + box['height'] / 2)
-                page.mouse.move(box['x'] + 8, y)
-                page.mouse.down()
-                page.mouse.move(box['x'] + 8, y + dy, steps=5)
-                page.mouse.up()
 
             def heights():
                 page.get_by_text('从课程库选班').wait_for()
@@ -52,9 +67,9 @@ class DashboardResizeTests(unittest.TestCase):
                         for selector in ('#taskPanel', '#xkSchedulePanel')]
 
             task, week = heights()
-            drag(left, 54)
+            self.drag(page, left, dy=54)
             self.assertEqual(heights(), [task + 54, week])
-            drag(right, -90)
+            self.drag(page, right, dy=-90)
             self.assertEqual(heights(), [task + 54, week - 90])
             page.reload()
             self.assertEqual(heights(), [task + 54, week - 90])
@@ -64,4 +79,68 @@ class DashboardResizeTests(unittest.TestCase):
             self.assertEqual(heights(), [task, week - 74])
             right.dblclick()
             self.assertEqual(heights(), [task, week])
-            browser.close()
+
+    def test_width_drag_memory_views_and_keyboard(self):
+        with self.dashboard() as page:
+            grip = page.get_by_role('separator', name='调整左右区域宽度')
+            initial = self.widths(page)
+            self.drag(page, grip, dx=80)
+            adjusted = self.widths(page)
+            self.assertAlmostEqual(adjusted[0], initial[0] + 80, delta=1)
+            self.assertAlmostEqual(adjusted[2], initial[2] - 80, delta=1)
+            page.reload()
+            page.get_by_text('从课程库选班').wait_for()
+            self.assertAlmostEqual(self.widths(page)[0], adjusted[0], delta=1)
+            for view in ('arrange', 'monitor', 'overview'):
+                page.locator('.views [data-view="'+view+'"]').click()
+                self.assertTrue(grip.is_visible())
+                self.assertAlmostEqual(self.widths(page)[0], adjusted[0], delta=1)
+            page.get_by_role('button', name='Focus', exact=True).click()
+            self.assertTrue(page.locator('#focusDialog').is_visible())
+            page.locator('#focusClose').click()
+            self.assertAlmostEqual(self.widths(page)[0], adjusted[0], delta=1)
+            page.locator('#xkPanelToggle').click()
+            self.assertAlmostEqual(self.widths(page)[0], adjusted[0], delta=1)
+            page.locator('#xkPanelToggle').click()
+            grip.press('ArrowLeft')
+            self.assertAlmostEqual(self.widths(page)[0], adjusted[0] - 16, delta=1)
+            self.assertIsNotNone(grip.get_attribute('aria-valuetext'))
+            grip.press('Home')
+            self.assertAlmostEqual(self.widths(page)[0], 300, delta=1)
+            grip.press('End')
+            self.assertAlmostEqual(self.widths(page)[2], 300, delta=1)
+            grip.press('Enter')
+            self.assertAlmostEqual(self.widths(page)[0], initial[0], delta=1)
+            self.assertIsNone(page.evaluate("localStorage.getItem('course-layout-width')"))
+            grip.press('ArrowRight')
+            grip.dblclick()
+            self.assertAlmostEqual(self.widths(page)[0], initial[0], delta=1)
+
+    def test_global_reset_and_mobile_restore(self):
+        with self.dashboard() as page:
+            grip = page.get_by_role('separator', name='调整左右区域宽度')
+            initial = self.widths(page)
+            self.drag(page, grip, dx=-60)
+            for label in ('调整选课任务高度', '调整课表高度'):
+                page.get_by_role('button', name=label).press('ArrowDown')
+            page.set_viewport_size({'width': 390, 'height': 844})
+            self.assertFalse(grip.is_visible())
+            self.assertLessEqual(page.locator('.dual').evaluate('el=>el.getBoundingClientRect().right'), 390)
+            page.reload()
+            page.get_by_text('从课程库选班').wait_for()
+            page.set_viewport_size({'width': 1000, 'height': 940})
+            self.assertGreaterEqual(min(self.widths(page)[::2]), 299)
+            self.assertLessEqual(page.locator('.dual').evaluate('el=>el.getBoundingClientRect().right'), 1000)
+            page.set_viewport_size({'width': 1440, 'height': 940})
+            self.assertAlmostEqual(self.widths(page)[0], initial[0] - 60, delta=1)
+            page.get_by_role('button', name='显示设置', exact=True).click()
+            page.get_by_role('button', name='重置工作台宽高').click()
+            self.assertEqual(page.locator('#layoutResetStatus').inner_text(), '已恢复默认宽高')
+            for key in ('course-layout-width', 'course-height-taskList', 'course-height-xkSchedBody'):
+                self.assertIsNone(page.evaluate('(key)=>localStorage.getItem(key)', key))
+            self.assertEqual(page.locator('.dash-column.resized').count(), 0)
+            self.assertAlmostEqual(self.widths(page)[0], initial[0], delta=1)
+            page.get_by_role('button', name='完成', exact=True).click()
+            page.reload()
+            page.get_by_text('从课程库选班').wait_for()
+            self.assertAlmostEqual(self.widths(page)[0], initial[0], delta=1)

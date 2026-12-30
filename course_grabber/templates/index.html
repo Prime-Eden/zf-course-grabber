@@ -416,6 +416,7 @@ input[type=checkbox],input[type=radio]{accent-color:var(--brand)}
     </fieldset>
     <p>在选班时设置监控间隔。恢复计划后，间隔会重置为默认值。</p>
     <p>显示偏好自动保存在此浏览器。 <button type="button" onclick="this.closest('dialog').close();startTour()">重看导览</button></p>
+    <p><button type="button" id="resetDashboardLayout">重置工作台宽高</button> <span id="layoutResetStatus" role="status"></span></p>
   </form>
 </dialog>
 <dialog id="launchDialog" aria-labelledby="launchTitle" aria-describedby="launchNotice">
@@ -603,6 +604,7 @@ input[type=checkbox],input[type=radio]{accent-color:var(--brand)}
 
 </section>
 </div>
+<div class="column-grip" role="separator" tabindex="0" aria-label="调整左右区域宽度" aria-orientation="vertical" aria-controls="taskPanel xkSchedulePanel" aria-valuemin="0" aria-valuemax="100" aria-valuenow="53"></div>
 <div class="dash-column">
 <section class="panel" id="xkSchedulePanel">
   <div class="panel-h"><svg class="panel-icon" viewBox="0 0 48 48" aria-hidden="true">
@@ -896,6 +898,7 @@ async function showMain(health){
 }
 
 const workspace=document.getElementById('page-xk');
+const resetPanelHeights=[];
 for(const grip of workspace.querySelectorAll('.panel-grip')){
   const body=document.getElementById(grip.getAttribute('aria-controls'));
   const column=grip.parentElement;
@@ -913,6 +916,7 @@ for(const grip of workspace.querySelectorAll('.panel-grip')){
       else localStorage.removeItem(key);
     }catch{}
   }
+  resetPanelHeights.push(()=>{resize(null);save()});
   try{
     const saved=Number(localStorage.getItem(key));
     if(Number.isFinite(saved)&&saved>0)resize(saved);
@@ -934,6 +938,85 @@ for(const grip of workspace.querySelectorAll('.panel-grip')){
     save();
   };
 }
+const dashboard=workspace.querySelector('.dual');
+const widthGrip=dashboard.querySelector('.column-grip');
+const widthKey='course-layout-width';
+widthGrip.title='左右拖动或按 ← → 调宽，双击或按 Enter 恢复默认宽度';
+function setDashboardWidth(ratio){
+  if(ratio===null){
+    dashboard.style.removeProperty('--left-width');
+    dashboard.style.removeProperty('--right-width');
+  }else{
+    dashboard.style.setProperty('--left-width',ratio+'fr');
+    dashboard.style.setProperty('--right-width',(1-ratio)+'fr');
+  }
+  updateWidthGrip();
+}
+function saveDashboardWidth(){
+  const ratio=Number.parseFloat(dashboard.style.getPropertyValue('--left-width'));
+  try{
+    if(Number.isFinite(ratio))localStorage.setItem(widthKey,String(ratio));
+    else localStorage.removeItem(widthKey);
+  }catch{}
+}
+function columnWidths(){
+  if(!matchMedia('(min-width:801px)').matches||!dashboard.clientWidth)return null;
+  const tracks=getComputedStyle(dashboard).gridTemplateColumns.split(' ').map(Number.parseFloat);
+  if(tracks.length!==3||!tracks.every(Number.isFinite))return null;
+  return {left:tracks[0],total:tracks[0]+tracks[2]};
+}
+function updateWidthGrip(){
+  const widths=columnWidths();
+  if(!widths)return;
+  const minimum=Math.min(300,widths.total/2);
+  const percent=Math.round(widths.left/widths.total*100);
+  widthGrip.setAttribute('aria-valuemin',Math.round(minimum/widths.total*100));
+  widthGrip.setAttribute('aria-valuemax',Math.round((widths.total-minimum)/widths.total*100));
+  widthGrip.setAttribute('aria-valuenow',percent);
+  widthGrip.setAttribute('aria-valuetext','左侧 '+percent+'%，右侧 '+(100-percent)+'%');
+}
+function resizeColumns(left){
+  const widths=columnWidths();
+  if(!widths)return;
+  const minimum=Math.min(300,widths.total/2);
+  setDashboardWidth(Math.max(minimum,Math.min(widths.total-minimum,left))/widths.total);
+}
+try{
+  const ratio=Number(localStorage.getItem(widthKey));
+  if(Number.isFinite(ratio)&&ratio>0&&ratio<1){
+    dashboard.style.setProperty('--left-width',ratio+'fr');
+    dashboard.style.setProperty('--right-width',(1-ratio)+'fr');
+  }
+}catch{}
+widthGrip.onpointerdown=e=>{
+  const widths=columnWidths();
+  if(e.button!==0||!e.isPrimary||!widths)return;
+  e.preventDefault();widthGrip.focus({preventScroll:true});
+  const offset=widths.left-e.clientX;
+  widthGrip.setPointerCapture(e.pointerId);
+  widthGrip.onpointermove=move=>{
+    if(move.pointerId===e.pointerId)resizeColumns(offset+move.clientX);
+  };
+};
+widthGrip.onlostpointercapture=()=>{widthGrip.onpointermove=null;saveDashboardWidth()};
+widthGrip.ondblclick=()=>{setDashboardWidth(null);saveDashboardWidth()};
+widthGrip.onkeydown=e=>{
+  if(!['ArrowLeft','ArrowRight','Home','End','Enter',' '].includes(e.key))return;
+  const widths=columnWidths();
+  if(!widths)return;
+  e.preventDefault();
+  if(e.key==='Enter'||e.key===' ')setDashboardWidth(null);
+  else resizeColumns(e.key==='Home'?0:e.key==='End'?widths.total:widths.left+(e.key==='ArrowLeft'?-16:16));
+  saveDashboardWidth();
+};
+widthGrip.onfocus=updateWidthGrip;
+new ResizeObserver(updateWidthGrip).observe(dashboard);
+document.getElementById('resetDashboardLayout').onclick=()=>{
+  setDashboardWidth(null);
+  saveDashboardWidth();
+  for(const reset of resetPanelHeights)reset();
+  document.getElementById('layoutResetStatus').textContent='已恢复默认宽高';
+};
 const tour=document.getElementById('workTour');
 const tourSteps=[
   ['#xkSchedulePanel .panel-h','先看上课时间','非选课期可切换学期，点「同步课表」查看个人课表。选课开放后，这里显示目标学期的已选课程。'],
