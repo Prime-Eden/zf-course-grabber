@@ -308,6 +308,7 @@ class CourseManager(CourseDirectory):
         self.browser = None
         # 启停和轮询结果写回共用一把锁，查询、提交及等待都在锁外。
         self._task_lock = threading.RLock()
+        self._entry_ready = threading.Condition(self._task_lock)
         self._writes = {}
         self._drops = {}
         self._write_sequence = 0
@@ -503,6 +504,10 @@ class CourseManager(CourseDirectory):
 
     def _init_selection(self, force=False):
         with self._task_lock:
+            if not force and self.selection_state == 'refreshing':
+                if not self._entry_ready.wait_for(lambda: self.selection_state != 'refreshing', XK_TIMEOUT):
+                    raise ValueError('正在刷新选课入口，请稍后再试')
+                return self._context_current(self._selection_context), self._categories if self._initialized else []
             if self._initialized and not force:
                 return bool(self._selection_context and self._selection_context['term']), self._categories
             self._selection_generation += 1
@@ -512,6 +517,15 @@ class CourseManager(CourseDirectory):
             started = self._last_selection_refresh = self._now()
             self.selection_open = False
             self.selection_state = 'refreshing'
+        try:
+            return self._load_selection(generation, started)
+        finally:
+            with self._entry_ready:
+                if generation == self._selection_generation and self.selection_state == 'refreshing':
+                    self.selection_state = 'network'
+                self._entry_ready.notify_all()
+
+    def _load_selection(self, generation, started):
         ok, response, err = self._xk_req(_xk_url(XK_INDEX) + '&layout=default', method='GET')
         if not ok:
             with self._task_lock:
@@ -547,11 +561,15 @@ class CourseManager(CourseDirectory):
         previous = self._selection_context
         # 查班标记仅来自本轮实时列表，不进入课程行、磁盘或导入数据。
         context['class_flags'] = {}
+        # 浏览只认本次登录内连续的同一轮次，写入仍严格绑定 generation。
+        context['browse_id'] = uuid4().hex
         if (previous and previous['term'] == term and not context['phase_error']
                 and context['generation'] == previous['generation'] + 1
                 and self._block_scope(previous) == self._block_scope(context)):
             context['class_flags'] = previous['class_flags']
             context['block_fields'] = previous['block_fields'].copy()
+            if not previous['phase_error'] and context['fields'].get('xklc'):
+                context['browse_id'] = previous['browse_id']
         if term and term != (self.xnm, self.xqm):
             if term != self._prepared_term():
                 self.stop_monitoring()
@@ -610,16 +628,21 @@ class CourseManager(CourseDirectory):
                                    0 <= self._now() - context['started'] < SELECTION_REFRESH_INTERVAL)))
 
     def _read_context(self):
-        if self._selection_context is None:
+        if self._selection_context is None or self.selection_state == 'refreshing':
             self._init_selection()
         context = self._selection_context
         if context is None or context['term'] is None:
             raise ValueError(self.selection_message or '请先刷新并确认选课目标学期')
         return context
 
+    def _same_browse_scope(self, context):
+        current = self._selection_context
+        return self._context_current(current) and context['browse_id'] == current['browse_id']
+
     def _term_info(self):
         context = self._selection_context
         return {'xnm': self.xnm, 'xqm': self.xqm,
+                'browse_id': context['browse_id'] if self._context_current(context) else None,
                 'generation': self._selection_generation,
                 'source': context['source'] if context and context['generation'] == self._selection_generation else 'stale',
                 'ready': self._context_current(context, write=True)}
@@ -648,11 +671,12 @@ class CourseManager(CourseDirectory):
             data={'xkxnm': term[0], 'xkxqm': term[1]}, expect_json=True, retry=False)
         if not ok:
             return {'courses': [], 'error': err}
-        if not self._context_current(context):
+        if not self._same_browse_scope(context):
             return {'courses': [], 'error': '查询期间目标上下文已变化'}
         if not isinstance(data, list):
             return {'courses': [], 'error': 'unexpected response'}
-        return dict(catalog.parse_selected(data), term={'xnm': term[0], 'xqm': term[1]}, generation=context['generation'])
+        return dict(catalog.parse_selected(data), term={'xnm': term[0], 'xqm': term[1]},
+                    generation=context['generation'], browse_id=context['browse_id'])
 
 
     def get_course_detail(self, course_id, kklxdm=None, context=None):
@@ -1018,6 +1042,13 @@ class CourseManager(CourseDirectory):
                 ):
                     self.status = "idle"
 
+    def set_task_interval(self, course_id, task_id, interval):
+        with self._task_lock:
+            task = self.tasks.get(course_id)
+            if not task or not task_id or task.task_id != task_id:
+                raise ValueError('任务已变化，请刷新后重试')
+            task.interval = interval
+
     def _new_task_id(self, course_id):
         return f"task_{course_id}_{uuid4().hex}"
 
@@ -1265,7 +1296,7 @@ class CourseManager(CourseDirectory):
         """
         context = context or self._read_context()
         xnm, xqm = context['term'] if xnm is None and xqm is None else (xnm, xqm)
-        cache_key = (str(course_id), xnm, xqm, kklxdm, context['generation'])
+        cache_key = (str(course_id), xnm, xqm, kklxdm, context['browse_id'])
         if use_cache:
             with self._block_cache_lock:
                 ent = self._class_cache.get(cache_key)
@@ -1314,7 +1345,7 @@ class CourseManager(CourseDirectory):
                     stale["stale"] = True
                     return stale
             return {"classes": [], "error": err}
-        if not self._context_current(context):
+        if not (self._same_browse_scope(context) if use_cache else self._context_current(context)):
             return {"classes": [], "error": "上下文已变化，请重新查询"}
         parsed = self._parse_classes(payload)
         if parsed.get("error"):

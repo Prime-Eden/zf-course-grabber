@@ -273,6 +273,11 @@ class CourseDirectory:
             if not self._context_current(context):
                 return [], '查询期间上下文已变化，已丢弃旧结果'
             if not error:
+                if force:
+                    # 手动同步板块后，下一次展开班级也要取新明细。
+                    for detail_key in list(self._class_cache):
+                        if detail_key[1:4] == key:
+                            del self._class_cache[detail_key]
                 self._block_cache[key] = {'rows': rows, 'ts': self._now(), 'scope': scope}
                 self._block_source[key] = 'live'
                 self._block_ts[key] = self._now()
@@ -383,7 +388,7 @@ class CourseDirectory:
         rows, err = self._get_block_rows(kk, force=refresh, context=context, sample=True)
         result = {"kklxdm": kk, "raw_total": len(rows), "courses": [],
                   "term": {"xnm": context["term"][0], "xqm": context["term"][1]},
-                  "generation": context["generation"]}
+                  "generation": context["generation"], "browse_id": context["browse_id"]}
         cache_key = (*context["term"], kk or "")
         result["source"] = self._block_source.get(cache_key, "memory")
         result['cache_ts'] = self._block_ts.get(cache_key)

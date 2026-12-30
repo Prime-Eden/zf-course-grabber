@@ -414,9 +414,18 @@ input[type=checkbox],input[type=radio]{accent-color:var(--brand)}
       <label><input type="checkbox" value="activity" checked> 操作动态</label>
       <label><input type="checkbox" value="round"> 教务轮次参数</label>
     </fieldset>
-    <p>在选班时设置监控间隔。恢复计划后，间隔会重置为默认值。</p>
+    <p>点击任务旁的「设置」可修改单门课的监控间隔。恢复计划会保留已保存的间隔。</p>
     <p>显示偏好自动保存在此浏览器。 <button type="button" onclick="this.closest('dialog').close();startTour()">重看导览</button></p>
     <p><button type="button" id="resetDashboardLayout">重置工作台宽高</button> <span id="layoutResetStatus" role="status"></span></p>
+  </form>
+</dialog>
+<dialog id="intervalDialog" aria-labelledby="intervalTitle">
+  <form>
+    <strong id="intervalTitle"></strong>
+    <label>监控间隔（秒）<input type="number" required step="any" name="seconds" autofocus></label>
+    <p>下次安排检查时生效。实际间隔还受任务数量和教务限流影响。</p>
+    <div role="alert"></div>
+    <div class="row"><button type="button" class="push" onclick="this.closest('dialog').close()">取消</button><button class="btn-pri">保存</button></div>
   </form>
 </dialog>
 <dialog id="launchDialog" aria-labelledby="launchTitle" aria-describedby="launchNotice">
@@ -536,11 +545,12 @@ input[type=checkbox],input[type=radio]{accent-color:var(--brand)}
     <path d="M18 22L20.59 24.59A2 2 0 0 0 23.41 24.59L30 18"/>
     <path fill="currentColor" stroke="none" d="M17.2 4L30.8 4A1.2 1.2 0 0 1 32 5.2L32 10.8A1.2 1.2 0 0 1 30.8 12L17.2 12A1.2 1.2 0 0 1 16 10.8L16 5.2A1.2 1.2 0 0 1 17.2 4Z"/>
   </svg>选课任务 <span id="taskCount" class="sub"></span>
-    <div class="panel-tools">
+    <div class="panel-tools" id="taskTools">
     <button onclick="restorePlan()"><svg class="ui-icon" aria-hidden="true"><use href="#ui-history"/></svg>恢复计划</button>
     <button type="button" aria-haspopup="dialog" title="调整选课顺序、设置组内上限或按空闲时间排课" onclick="openPlanTools('groups')">高级排课</button>
     <button onclick="document.getElementById('displayOptions').showModal()"><svg class="ui-icon" aria-hidden="true"><use href="#ui-tune"/></svg>监视项</button>
     </div>
+    <button class="fold-tools" aria-expanded="true" aria-controls="taskTools" data-label="工具"></button>
   </div>
   <div id="taskList"><div class="empty">正在读取任务…</div></div>
   <div id="launchError" role="alert"></div>
@@ -563,19 +573,20 @@ input[type=checkbox],input[type=radio]{accent-color:var(--brand)}
     <path d="M24 10L24 33.6"/>
     <path d="M22.21 9.11L16.84 6.42A4 4 0 0 0 15.06 6L10 6A4 4 0 0 0 6 10L6 26A4 4 0 0 0 10 30L15.06 30A4 4 0 0 1 16.84 30.42L22.21 33.11A4 4 0 0 0 25.79 33.11L31.16 30.42A4 4 0 0 1 32.94 30L38 30A4 4 0 0 0 42 26L42 10A4 4 0 0 0 38 6L32.94 6A4 4 0 0 0 31.16 6.42L25.79 9.11A4 4 0 0 1 22.21 9.11Z"/>
   </svg>课程库 <span id="catLabel" class="sub">全部课程</span>
-<div class="panel-tools">
+<div class="panel-tools" id="catalogTools">
 <button id="openPlannerMain"><svg class="ui-icon" aria-hidden="true"><use href="#ui-list"/></svg>离线挑课</button>
 <button id="saveCatalog" title="同步全部板块，保存到本机并下载一份目录">同步并导出目录</button>
 <button onclick="doSearch(1,true)"><svg class="ui-icon" aria-hidden="true"><use href="#ui-refresh"/></svg>同步列表</button>
 <button onclick="document.getElementById('cacheMenu').showModal()"><svg class="ui-icon" aria-hidden="true"><use href="#ui-save"/></svg>缓存</button>
 </div>
+<button class="fold-tools" aria-expanded="true" aria-controls="catalogTools catalogFilters catTabs" data-label="筛选"></button>
 </div>
 <dialog id="cacheMenu"><form method="dialog"><div class="panel-h">课程缓存<button class="push">关闭</button></div>
 <div class="panel-b"><button onclick="exportCache()">备份原始缓存</button> <button onclick="importCache()">恢复旧缓存</button></div></form></dialog>
 
 <div class="panel-b">
 
-<div class="filter-bar">
+<div class="filter-bar" id="catalogFilters">
 
 <label class="course-search"><svg class="ui-icon" aria-hidden="true"><use href="#ui-search"/></svg><input type="search" id="searchKw" aria-label="搜索课程" placeholder="搜索课程名、代码、教师或编号" onkeydown="if(event.key==='Enter'&&!event.isComposing)doSearch()"></label>
 
@@ -596,7 +607,7 @@ input[type=checkbox],input[type=radio]{accent-color:var(--brand)}
 <div class="cat-tabs" id="catTabs"></div>
 
 
-<div id="searchRes" style="margin-top:8px"></div>
+<div id="searchRes"></div>
 
 <!-- 班级详情已改为在课程条目下方内联展开（.cls-panel），不再使用底部固定面板 -->
 
@@ -618,6 +629,7 @@ input[type=checkbox],input[type=radio]{accent-color:var(--brand)}
     <button onclick="toggleXkPanel()" id="xkPanelToggle" aria-expanded="true">收起</button>
   </div>
   <div id="xkSchedBody">
+    <div id="weekNotice" role="status"></div>
     <div id="xkMiniTable"><div class="empty">请先同步已选课表</div></div>
     <div id="xkCourseDetail" class="xk-course-detail"></div>
   </div>
@@ -767,14 +779,15 @@ function entryMessage(h){
 }
 
 /* 状态条：把选课轮次/时段/异常原因显式展示，避免"数据不实时却看不出来" */
-let selectionTermKey='', searchSequence=0;
+let selectionTermKey='', browseId, searchSequence=0;
 function acceptSelectionTerm(term){
   if(!term)return;
   const key=[term.xnm,term.xqm,term.generation].join('|');
-  if(key===selectionTermKey)return;
-  const changed=!selectionTermKey.startsWith([term.xnm,term.xqm,''].join('|'));
+  if(key===selectionTermKey&&browseId===term.browse_id)return;
+  const changed=browseId!==term.browse_id||!selectionTermKey.startsWith([term.xnm,term.xqm,''].join('|'));
+  browseId=term.browse_id;
   selectionTermKey=key;searchSequence++;pageCache={};lastSearchData=null;
-  if(!entryBlock)resetWeek(changed);
+  if(!entryBlock&&changed)resetWeek();
 }
 function selectionPayload(){
   if(!lastSearchData||!lastSearchData.term)throw new Error('请先查询当前目标学期课程');
@@ -845,7 +858,7 @@ async function refreshAll(force=true){
   if(!monitoring||syncFailed)refreshTasks();
   if(activePage==='xk'){
     doSearch();
-    if(!entryBlock&&!xkLoaded)syncXkSchedule();
+    if(!entryBlock&&(force||!xkLoaded))syncXkSchedule();
   }
   return h;
 }
@@ -898,6 +911,19 @@ async function showMain(health){
 }
 
 const workspace=document.getElementById('page-xk');
+for(const button of workspace.querySelectorAll('.fold-tools')){
+  const panel=button.closest('.panel'),key='fold-'+panel.id;
+  function fold(closed){
+    panel.classList.toggle('tools-closed',closed);
+    button.setAttribute('aria-expanded',String(!closed));
+    button.textContent=closed?'展开'+button.dataset.label:'收起'+button.dataset.label;
+  }
+  try{fold(localStorage.getItem(key)==='1')}catch{fold(false)}
+  button.onclick=()=>{
+    fold(!panel.classList.contains('tools-closed'));
+    try{localStorage.setItem(key,panel.classList.contains('tools-closed')?'1':'0')}catch{}
+  };
+}
 const resetPanelHeights=[];
 for(const grip of workspace.querySelectorAll('.panel-grip')){
   const body=document.getElementById(grip.getAttribute('aria-controls'));
@@ -1137,6 +1163,7 @@ const shortcuts=[
     if(activePage!=='xk')navTo('xk');
     if(workspace.dataset.view==='monitor')setView('arrange');
     const search=document.getElementById('searchKw');
+    document.querySelector('#catalogPanel.tools-closed .fold-tools')?.click();
     if(search.disabled){document.querySelector('#searchRes button')?.focus();return}
     search.focus();
     search.select();
@@ -1307,7 +1334,7 @@ async function doSearch(page,refresh,picks){const sequence=++searchSequence;sear
       return;
     }
   }
-  if(d.term)acceptSelectionTerm({...d.term,generation:d.generation});
+  if(d.term)acceptSelectionTerm({...d.term,generation:d.generation,browse_id:d.browse_id});
   if(d.error&&!(d.courses&&d.courses.length)){c.innerHTML='<div class="empty">'+esc(d.error)+'</div>';return}
   if(picks){
     if(d.stale||d.from_disk||d.error){
@@ -1414,6 +1441,15 @@ c.innerHTML=notice+head+columns+courses.map((co,i)=>{const cid=co.course_id||co.
    再次点击同一课程收起；同一时刻只展开一个。idx = 当前页课程序号，用作 DOM id
    （课程号可能含特殊字符，不能直接做 id）。 */
 let classSequence=0;
+const loadingClasses=new WeakMap();
+function queryClasses(course,url){
+  if(!loadingClasses.has(course)){
+    const pending=fetch(url).then(async response=>({ok:response.ok,data:await response.json()}))
+      .finally(()=>loadingClasses.delete(course));
+    loadingClasses.set(course,pending);
+  }
+  return loadingClasses.get(course);
+}
 
 async function toggleClasses(cid,idx,planning=false){
   const box=document.getElementById('cls-'+idx);if(!box)return;
@@ -1443,12 +1479,11 @@ async function toggleClasses(cid,idx,planning=false){
     renderChoices(classes);
     return;
   }
-  const params=new URLSearchParams({generation});
+  const params=new URLSearchParams(search.browse_id?{browse_id:search.browse_id}:{generation});
   if(kk)params.set('kklxdm',kk);
-  const r=await fetch('/api/course/'+encodeURIComponent(cid)+'?'+params);
-  const d=await r.json();
-  if(!current()||(d.generation!=null&&d.generation!==generation))return;
-  if(!r.ok||d.ok===false||d.error){
+  const {ok,data:d}=await queryClasses(co,'/api/course/'+encodeURIComponent(cid)+'?'+params);
+  if(!current())return;
+  if(!ok||d.ok===false||d.error){
     if(d.error==='verification'){
       const message=d.message||'教务拒绝访问或要求验证';
       throw Error(message.includes('官网')?message:message+'，请到教务官网核实');
@@ -1456,13 +1491,14 @@ async function toggleClasses(cid,idx,planning=false){
     throw Error(d.message||d.error||'查班失败');
   }
   const cls=d.classes;
-  if(d.generation!==generation||!Array.isArray(cls))throw Error('班级数据格式异常');
+  if(search.browse_id?d.browse_id!==search.browse_id:d.generation!==generation)throw Error('选课轮次变化，请同步列表');
+  if(!Array.isArray(cls))throw Error('班级数据格式异常');
   if(!cls.length){box.innerHTML='<div class="empty">该课程暂无班级数据</div>';return}
-  renderChoices(cls);
+  renderChoices(cls,d);
 }catch(e){if(current())box.innerHTML='<div class="empty">查询异常：'+esc(e.message)+'</div>'}
-function renderChoices(cls){
+function renderChoices(cls,detail={}){
   rememberPlanningClasses(co,cls);
-  box.innerHTML='<div style="display:flex;flex-wrap:wrap;gap:6px;justify-content:space-between;align-items:center;margin-bottom:6px"><b>'+(planning?'课程列表班号 · 无实时余量':'班级详情')+'（'+cls.length+' 个）</b><span>'
+  box.innerHTML='<div style="display:flex;flex-wrap:wrap;gap:6px;justify-content:space-between;align-items:center;margin-bottom:6px"><b>'+(planning?'课程列表班号 · 无实时余量':detail.stale?'上次查询 · 余量可能已变化':'班级详情')+'（'+cls.length+' 个）</b><span>'
     +'<label title="随计划保存，实际受调度及冷却影响">监控间隔 <select data-period><option value="">系统默认</option><option value="1">1 秒</option><option value="3">3 秒</option><option value="10">10 秒</option></select></label> '
     +'<button class="btn-pri" data-ordered disabled>按勾选顺序加入</button> <button data-any>不限班</button> '
     +'<button data-collapse style="font-size:11px;padding:2px 8px">收起</button></span></div>'
@@ -1476,7 +1512,7 @@ function renderChoices(cls){
   const ordered=box.querySelector('[data-ordered]');
   const add=opts=>{
     const period=box.querySelector('[data-period]').value;
-    addPlanItem(cid,co.name||cid,kk,period?{...opts,interval:Number(period)}:opts);
+    addPlanItem(cid,co.name||cid,kk,period?{...opts,interval:Number(period)}:opts,detail.generation);
   };
   refreshConflicts();
   if(trigger===document.activeElement){
@@ -1545,9 +1581,10 @@ async function taskPost(path,body){
   return res.json();
 }
 
-async function addPlanItem(course_id,course_name,kklxdm,choice){
+async function addPlanItem(course_id,course_name,kklxdm,choice,generation){
   try{
-    const d=await taskPost('tasks/add',{course_id,course_name,kklxdm,...choice,...selectionPayload()});
+    const selection=selectionPayload();
+    const d=await taskPost('tasks/add',{course_id,course_name,kklxdm,...choice,...selection,generation:generation??selection.generation});
     if(!d.ok)throw Error(d.message||'加入失败');
     await refreshTasks(true);rerenderResults();
     if(!syncFailed)planNotice(course_name+' 已加入计划');
@@ -1706,7 +1743,7 @@ function renderTasks(){
       '<small data-field="attempts">检查 '+esc(t.attempts)+' 次</small>'+
       '<small data-field="checked" title="北京时间">上次检查 '+time+'</small>'+
       '<small data-field="interval">设定间隔 '+esc(t.interval)+' s</small></div>'+
-      '<button class="push" data-remove="'+esc(t.course_id)+'">移出计划</button></div>'+
+      '<span class="task-actions"><button data-settings="'+tid+'">设置</button><button data-remove="'+esc(t.course_id)+'">移出计划</button></span></div>'+
       (hint&&hint!==t.last_msg?'<p class="task-hint">'+esc(hint)+'</p>':'')+
       (logs?'<details data-tid="'+tid+'"><summary>'+esc(t.last_msg===taskState(t)?'任务日志':t.last_msg||'任务日志')+'</summary><pre>'+logs+'</pre></details>':esc(t.last_msg||''))+'</article>';
   }).join('');
@@ -1724,10 +1761,42 @@ function renderTasks(){
     if(el.open)el.querySelector('pre').scrollTop=positions.get(el.dataset.tid);
     if(el.dataset.tid===focusedTask)el.querySelector('summary').focus({preventScroll:true});
   });
+  c.querySelectorAll('[data-settings]').forEach(b=>{
+    b.onclick=()=>editInterval(tasks.find(t=>t.task_id===b.dataset.settings));
+  });
   c.querySelectorAll('[data-remove]').forEach(b=>{
     b.onclick=()=>removeTask(b.dataset.remove);
     if(b.dataset.remove===focusedRemove)b.focus({preventScroll:true});
   });
+}
+
+function editInterval(task){
+  if(!task)return;
+  const dialog=document.getElementById('intervalDialog'),form=dialog.querySelector('form');
+  const error=form.querySelector('[role=alert]'),save=form.querySelector('.btn-pri');
+  document.getElementById('intervalTitle').textContent=task.course_name+' · 任务设置';
+  form.elements.seconds.value=task.interval;
+  error.textContent='';
+  form.onsubmit=async e=>{
+    e.preventDefault();
+    if(save.disabled)return;
+    const interval=form.elements.seconds.valueAsNumber;
+    save.disabled=true;
+    form.querySelector('button[type=button]').disabled=true;
+    dialog.oncancel=event=>event.preventDefault();
+    try{
+      const data=await taskPost('tasks/interval',{task_id:task.task_id,course_id:task.course_id,interval});
+      if(!data.ok)throw Error(data.error||'修改失败');
+      dialog.close();
+      await refreshTasks(true);
+      if(!syncFailed)planNotice(task.course_name+' · 监控间隔已改为 '+interval+' 秒');
+    }catch(e){error.textContent=e.message}
+    finally{
+      dialog.oncancel=null;
+      form.querySelector('button[type=button]').disabled=save.disabled=false;
+    }
+  };
+  dialog.showModal();
 }
 
 function planNotice(message,failed=false){
@@ -2107,7 +2176,9 @@ function xkParseTime(t){const out=[];if(!t)return out;const dmap={'一':1,'二':
   return out}
 let weekSequence=0;
 const syncWeekButton=document.getElementById('syncWeek');
+const weekNotice=document.getElementById('weekNotice');
 function resetWeek(clear=true){
+  weekNotice.textContent='';
   weekSequence++;
   syncWeekButton.disabled=false;
   if(clear)heldSlots.clear();
@@ -2129,10 +2200,15 @@ function personalEvent(e){
 }
 async function syncXkSchedule(){
   if(syncWeekButton.disabled)return;
-  resetWeek(false);
+  const keep=xkLoaded&&!entryBlock;
+  if(!keep)resetWeek(false);
+  else{
+    xkClearDetail();
+    weekNotice.textContent='正在同步，暂时显示上次课表';
+  }
   const sequence=weekSequence,box=document.getElementById('xkMiniTable');
   syncWeekButton.disabled=true;
-  box.innerHTML='<div class="empty">'+(entryBlock?'正在查询个人课表，请稍候…':'正在同步已选课程…')+'</div>';
+  if(!keep)box.innerHTML='<div class="empty">'+(entryBlock?'正在查询个人课表，请稍候…':'正在同步已选课程…')+'</div>';
   try{
     if(entryBlock){
       const [xnm,xqm]=personalTerm.value.split('-');
@@ -2148,6 +2224,8 @@ async function syncXkSchedule(){
     const d=await r.json();
     if(sequence!==weekSequence)return;
     if(!d.ok||d.error)throw Error(d.error||'同步失败');
+    if(browseId&&browseId!==d.browse_id)throw Error('选课入口已变化，请刷新状态');
+    weekNotice.textContent='';
     xkEvents=d.courses.map(c=>{
     /* kklxdm 必须带出来：dropXkCourse 的退课 body 要用它做板块鉴权，
        漏了就恒发空串 → 退课必然失败（见 MEMORY 退课硬约束第 3 条）。 */
@@ -2156,19 +2234,23 @@ async function syncXkSchedule(){
     });xkLoaded=true;renderXkMini();
   }catch(e){
     if(sequence!==weekSequence)return;
+    if(keep){
+      weekNotice.textContent='上次课表 · 仅供查看。'+scheduleError(e);
+      return;
+    }
     xkLoaded=false;
     box.innerHTML='<div class="empty">'+esc(scheduleError(e))+'</div>';
   }finally{
     if(sequence===weekSequence)syncWeekButton.disabled=false;
   }
 }
-function xkShowDetail(i){const ev=xkEvents[i];if(!ev){return}xkSel=i;const d=document.getElementById('xkCourseDetail');let h='<div class="xk-d-name">'+esc(ev.name||'未命名课程')+'</div>';const meta=[];if(ev.time)meta.push('时间：'+esc(ev.time));if(ev.place)meta.push('地点：'+esc(ev.place));if(ev.teacher)meta.push('教师：'+esc(ev.teacher));if(ev.credit)meta.push('学分：'+esc(ev.credit));if(ev.nature)meta.push('性质：'+esc(ev.nature));if(ev.category)meta.push('类别：'+esc(ev.category));if(ev.course_id)meta.push('课程号：'+esc(ev.course_id));if(meta.length)h+='<div class="xk-d-meta">'+meta.join('<br>')+'</div>';h+='<div class="row">'+(ev.do_id&&ev.course_id?'<button class="btn btn-red" onclick="dropXkCourse()">退选</button>':'')+'<button class="btn btn-out" onclick="xkClearDetail()">关闭</button></div>';d.innerHTML=h}
+function xkShowDetail(i){const ev=xkEvents[i];if(!ev){return}xkSel=i;const d=document.getElementById('xkCourseDetail');let h='<div class="xk-d-name">'+esc(ev.name||'未命名课程')+'</div>';const meta=[];if(ev.time)meta.push('时间：'+esc(ev.time));if(ev.place)meta.push('地点：'+esc(ev.place));if(ev.teacher)meta.push('教师：'+esc(ev.teacher));if(ev.credit)meta.push('学分：'+esc(ev.credit));if(ev.nature)meta.push('性质：'+esc(ev.nature));if(ev.category)meta.push('类别：'+esc(ev.category));if(ev.course_id)meta.push('课程号：'+esc(ev.course_id));if(meta.length)h+='<div class="xk-d-meta">'+meta.join('<br>')+'</div>';h+='<div class="row">'+(!weekNotice.textContent&&ev.do_id&&ev.course_id?'<button class="btn btn-red" onclick="dropXkCourse()">退选</button>':'')+'<button class="btn btn-out" onclick="xkClearDetail()">关闭</button></div>';d.innerHTML=h}
 function xkClearDetail(){
   xkSel=null;
   document.getElementById('xkCourseDetail').replaceChildren();
   document.querySelectorAll('#xkMiniTable .event[aria-pressed=true]').forEach(el=>el.setAttribute('aria-pressed','false'));
 }
-async function dropXkCourse(){const ev=xkSel!=null?xkEvents[xkSel]:null;if(!ev){return}if(!ev.course_id||!ev.do_id){alert('该课程缺少退选标识，请先同步 API');return}try{const r=await fetch('/api/course/drop',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({course_id:ev.course_id,jxb_ids:ev.do_id,kklxdm:ev.kklxdm||'',...ev.selection_term,generation:ev.selection_generation})});const d=await r.json();if(d.ok){logAdd('退选成功：'+ev.name);xkEvents.splice(xkSel,1);xkSel=null;renderXkMini();xkClearDetail();doSearch()}else{alert(d.message||'退选失败')}}catch(e){alert(e.message)}}
+async function dropXkCourse(){if(weekNotice.textContent)return;const ev=xkSel!=null?xkEvents[xkSel]:null;if(!ev){return}if(!ev.course_id||!ev.do_id){alert('该课程缺少退选标识，请先同步 API');return}try{const r=await fetch('/api/course/drop',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({course_id:ev.course_id,jxb_ids:ev.do_id,kklxdm:ev.kklxdm||'',...ev.selection_term,generation:ev.selection_generation})});const d=await r.json();if(d.ok){logAdd('退选成功：'+ev.name);xkEvents.splice(xkSel,1);xkSel=null;renderXkMini();xkClearDetail();doSearch()}else{alert(d.message||'退选失败')}}catch(e){alert(e.message)}}
 function toggleXkPanel(){
   xkCollapsed=!xkCollapsed;
   document.querySelector('.dual').classList.toggle('xk-collapsed',xkCollapsed);

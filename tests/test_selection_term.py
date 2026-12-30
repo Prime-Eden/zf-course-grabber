@@ -309,6 +309,54 @@ class SelectionTermTests(unittest.TestCase):
             self.assertIn(courses.XK_CLASSES, path)
             self.assertEqual((form['kklxdm'], form['xkkz_id'], form['xklc']), ('20', 'K20', expected))
 
+    def test_readers_share_an_inflight_entry_refresh(self):
+        entered, release, waiting = threading.Event(), threading.Event(), threading.Event()
+        def request(*args, **kwargs):
+            entered.set()
+            if not release.wait(3):
+                raise AssertionError('entry not released')
+            return self.request(*args, **kwargs)
+        self.manager.session._req = request
+        ready = self.manager._entry_ready
+        wait = ready.wait_for
+        results = []
+        writer = threading.Thread(target=self.manager._init_selection, kwargs={'force': True})
+        reader = threading.Thread(target=lambda: results.append(self.manager._catalog_context(False)))
+        def wait_for_entry(*args):
+            waiting.set()
+            return wait(*args)
+        with patch.object(ready, 'wait_for', side_effect=wait_for_entry):
+            writer.start()
+            self.assertTrue(entered.wait(2))
+            reader.start()
+            try:
+                self.assertTrue(waiting.wait(2))
+            finally:
+                release.set()
+                self.join(writer)
+                self.join(reader)
+        self.assertEqual(sum(courses.XK_INDEX in path for path, _ in self.calls), 1)
+        self.assertEqual(results, [self.manager._selection_context])
+
+    def test_only_detail_can_follow_continuous_refresh_of_same_round(self):
+        client = self.detail_client()
+        self.manager._init_selection(force=True)
+        old = self.manager._selection_generation
+        browse = self.manager._selection_context['browse_id']
+        url = f'/api/course/C?kklxdm=10&browse_id={browse}&xnm=2030&xqm=3'
+        self.assertTrue(client.get(url).get_json()['ok'])
+        self.manager._init_selection(force=True)
+        self.calls.clear()
+        result = client.get(url).get_json()
+        self.assertTrue(result['ok'], result)
+        self.assertFalse(self.calls)
+        self.assertEqual(result['browse_id'], browse)
+        self.assertNotEqual(result['generation'], old)
+        self.assertFalse(client.get(url.replace('2030', '2029')).get_json()['ok'])
+        self.head = inputs(xkxnm='2030', xkxqm='3', rwlx='1', xklc='3', isinxksj='1')
+        self.manager._init_selection(force=True)
+        self.assertFalse(client.get(url).get_json()['ok'])
+
     def test_detail_rejects_unknown_block_and_keeps_legacy_lookup(self):
         self.manager._init_selection(force=True)
         client = self.detail_client()

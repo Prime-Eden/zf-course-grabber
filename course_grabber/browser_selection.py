@@ -1,4 +1,4 @@
-"""选课页操作。一个登录会话共用一个可见浏览器，Playwright 只在所属线程运行。"""
+"""选课页操作。一个登录会话共用一个后台浏览器，Playwright 只在所属线程运行。"""
 import asyncio
 import re
 import time
@@ -128,7 +128,7 @@ class BrowserSelection:
         from playwright.async_api import async_playwright
         self._driver = await async_playwright().start()
         try:
-            self._browser = await self._driver.chromium.launch(channel='msedge', headless=False)
+            self._browser = await self._driver.chromium.launch(channel='msedge', headless=True)
             self._context = await self._browser.new_context(accept_downloads=False)
             self._context.set_default_timeout(6000)
             # 只复用本次直连登录，在独立临时上下文中限定到校方 HTTPS 主机。

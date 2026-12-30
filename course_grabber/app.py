@@ -344,7 +344,7 @@ def api_search():
     # 分页为自研（教务不回真实总数，见 courses.search_courses）：
     # page/page_size 本地切片，refresh=1 跳过块缓存强制刷新。
     try:
-        return jsonify({'ok': True, **cm.search_courses(
+        result = cm.search_courses(
             keyword=d.get('keyword', ''),
             category_kklxdm=d.get('kklxdm', ''),
             page=d.get('page', 1),
@@ -354,7 +354,11 @@ def api_search():
             refresh=bool(d.get('refresh', False)),
             distinct=bool(d.get('distinct', True)),
             enrich=bool(d.get('enrich', True)),
-        )})
+        )
+        # 只启动本地空浏览器，用户展开课程前不访问选课页。
+        if result.get('courses') and not (result.get('from_disk') or result.get('error')) and cm.browser:
+            cm.browser.warm_up()
+        return jsonify({'ok': True, **result})
     except ValueError as exc:
         return jsonify({'ok': False, 'error': str(exc)})
 
@@ -366,6 +370,8 @@ def api_course_detail(cid):
     try:
         context = _selection_context(cm, request.args)
         generation = context['generation']
+        if 'browse_id' in request.args and request.args['browse_id'] != context['browse_id']:
+            return jsonify(ok=False, error='登录、学期或选课轮次已变化，请同步课程列表')
         kk = request.args.get('kklxdm')
         if not cm._context_current(context):
             return jsonify(ok=False, generation=generation, error='选课上下文已失效，请刷新入口')
@@ -373,7 +379,7 @@ def api_course_detail(cid):
             return jsonify(ok=False, generation=generation, error='当前选课入口没有该板块')
         detail = cm.get_course_detail(cid, kklxdm=kk, context=context)
         # 拒绝访问会使服务端代次递增，仍按请求代次把原提示返回给对应页面。
-        return jsonify(ok=not detail.get('error'), generation=generation, **detail)
+        return jsonify(ok=not detail.get('error'), generation=generation, browse_id=context['browse_id'], **detail)
     except ValueError as exc:
         return jsonify({'ok': False, 'error': str(exc)})
 
@@ -456,19 +462,23 @@ def _plan_owner(cm):
     return hashlib.sha256(name.encode()).hexdigest() if name else None
 
 
-def _plan_item(data):
-    if not isinstance(data, dict):
-        raise ValueError('课程格式错误')
-    item = {k: data.get(k, '') for k in ('course_id', 'course_name', 'kklxdm', 'target_jxb_id')}
-    if not all(isinstance(v, str) and v == v.strip() for v in item.values()) or not item['course_id']:
-        raise ValueError('请核对课程和班级编号')
+def _task_interval(data):
     try:
         interval = float(data.get('interval', MONITOR_MIN_INTERVAL))
     except (TypeError, ValueError, OverflowError):
         raise ValueError('监控间隔无效') from None
     if isinstance(data.get('interval'), bool) or not MONITOR_MIN_INTERVAL <= interval <= threading.TIMEOUT_MAX:
         raise ValueError(f'监控间隔至少 {MONITOR_MIN_INTERVAL:g} 秒')
-    item['interval'] = interval
+    return interval
+
+
+def _plan_item(data):
+    if not isinstance(data, dict):
+        raise ValueError('课程格式错误')
+    item = {k: data.get(k, '') for k in ('course_id', 'course_name', 'kklxdm', 'target_jxb_id')}
+    if not all(isinstance(v, str) and v == v.strip() for v in item.values()) or not item['course_id']:
+        raise ValueError('请核对课程和班级编号')
+    item['interval'] = _task_interval(data)
     item['group_id'] = data.get('group_id', '')
     item['group_limit'] = data.get('group_limit', 0)
     mode = data.get('mode', 'single' if item['target_jxb_id'] else None)
@@ -530,6 +540,21 @@ def api_task_add():
     except (ValueError, TypeError, OverflowError) as exc:
         return jsonify(ok=False, message=str(exc))
     return jsonify(ok=ok, message=msg)
+
+@app.route('/api/tasks/interval', methods=['POST'])
+def api_task_interval():
+    _, cm = _cm()
+    if not cm:
+        return jsonify(ok=False, error='请重新登录')
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict) or not isinstance(data.get('course_id'), str) or 'interval' not in data:
+        return jsonify(ok=False, error='请指定课程及监控间隔')
+    try:
+        cm.set_task_interval(data['course_id'], data.get('task_id'), _task_interval(data))
+        return jsonify(ok=True)
+    except ValueError as exc:
+        return jsonify(ok=False, error=str(exc))
+
 
 @app.route('/api/tasks/remove', methods=['POST'])
 def api_task_remove():

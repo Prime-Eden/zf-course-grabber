@@ -56,6 +56,52 @@ class DashboardResizeTests(unittest.TestCase):
         return page.locator('.dual').evaluate(
             'el=>getComputedStyle(el).gridTemplateColumns.split(" ").map(parseFloat)')
 
+    def test_reopening_class_details_shares_one_pending_read(self):
+        with self.dashboard() as page:
+            calls = []
+            def detail(route):
+                calls.append(route.request.url)
+                route.fulfill(json=dict(ok=True, generation=3, browse_id='same', classes=[
+                    dict(jxb_id='J', teacher='合成教师', extra=dict(jxb_mc='一班'))]))
+            page.route('**/api/course/*', detail)
+            page.evaluate("""() => {
+              renderResults({generation:2, browse_id:'same',term:{xnm:'2026',xqm:'12'},
+                courses:[{course_id:'C',kklxdm:'10',name:'数学'}]});
+              const button=document.querySelector('[data-view-index]');
+              button.click();button.click();button.click();
+            }""")
+            page.get_by_text('合成教师').wait_for()
+            self.assertEqual(len(calls), 1)
+            self.assertIn('browse_id=same', calls[0])
+
+    def test_fold_and_week_scale_survive_reload(self):
+        with self.dashboard() as page:
+            grid = page.locator('#xkMiniTable .week-grid')
+            before = grid.bounding_box()['height']
+            page.locator('[data-scale]').select_option('50')
+            self.assertLess(grid.bounding_box()['height'], before)
+            for panel in ('catalogPanel', 'taskPanel'):
+                page.locator(f'#{panel} .fold-tools').click()
+            page.reload()
+            page.locator('[data-scale]').wait_for()
+            self.assertEqual(page.locator('[data-scale]').input_value(), '50')
+            self.assertTrue(page.locator('#catalogFilters').is_hidden())
+            self.assertTrue(page.locator('#taskTools').is_hidden())
+            page.locator('#catalogPanel .fold-tools').click()
+            self.assertTrue(page.locator('#searchKw').is_visible())
+
+    def test_failed_week_sync_keeps_last_grid_read_only(self):
+        with self.dashboard() as page:
+            page.route('**/api/selected', lambda r: r.fulfill(json=dict(ok=True, courses=[
+                dict(course_id='C', do_id='D', name='数学', time='星期一第1-2节{1-16周}')])))
+            page.evaluate('syncXkSchedule()')
+            page.route('**/api/selected', lambda r: r.fulfill(json=dict(ok=False, error='模拟失败')))
+            page.evaluate('syncXkSchedule()')
+            self.assertIn('模拟失败', page.locator('#weekNotice').inner_text())
+            page.locator('#xkMiniTable .event').click()
+            self.assertIn('数学', page.locator('#xkCourseDetail').inner_text())
+            self.assertNotIn('退选', page.locator('#xkCourseDetail').inner_text())
+
     def test_independent_splitters_and_reset(self):
         with self.dashboard() as page:
             left = page.get_by_role('button', name='调整选课任务高度')

@@ -202,3 +202,11 @@ class MonitorScheduleTests(unittest.TestCase):
                 self.assertEqual(result['ok'], interval != .099)
                 if result['ok']:
                     self.assertEqual(self.manager.tasks[str(interval)].interval, interval or .1)
+            task = self.manager.tasks['1.0']
+            update = dict(course_id='1.0', task_id=task.task_id, interval=3)
+            for change in ({'interval': .09}, {'interval': True}, {'task_id': 'old'}):
+                self.assertFalse(client.post('/api/tasks/interval', json={**update, **change}).get_json()['ok'])
+            self.assertEqual(task.interval, 1)
+            self.assertTrue(client.post('/api/tasks/interval', json=update).get_json()['ok'])
+            self.assertEqual(task.interval, 3)
+            self.assertEqual(self.manager.tasks['2.0'].interval, 2)
