@@ -71,9 +71,12 @@
     const savedClass=term&&catalog.get(idOf(row))?.classes.find(x=>x.jxb_id===c.jxb_id);
     const current=term&&selectionTermKey.startsWith(term.replace('-','|')+'|')&&
       planningClasses.get(selectionTermKey+'|'+row.block+'|'+row.course_id)?.find(x=>x.jxb_id===c.jxb_id);
-    const teacher=String(current?.teacher||savedClass?.teacher||c.teacher||'').split(/[;；]/)
+    return formatClassInfo({...c,teacher:current?.teacher||savedClass?.teacher||c.teacher,time:current?.time||savedClass?.time||c.time});
+  }
+  function formatClassInfo(c){
+    const teacher=String(c.teacher||'').split(/[;；]/)
       .map(t=>t.split('/')[1]||t).filter(Boolean).join('、');
-    const time=String(current?.time||savedClass?.time||c.time||'').replace(/<br\s*\/?>/gi,' · ')
+    const time=String(c.time||'').replace(/<br\s*\/?>/gi,' · ')
       .replace(/星期([一二三四五六日])第(\d+)(?:-(\d+))?节/g,(raw,day,start,end=start)=>
         starts[start-1]&&ends[end-1]&&+end>=+start?
           '周'+day+' '+start+(start===end?'':'–'+end)+' 节 · '+starts[start-1]+'–'+ends[end-1]+' ':raw)

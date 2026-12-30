@@ -183,7 +183,7 @@ body:has(#focusDialog[open]){overflow:hidden}
       <section aria-label="监控概览">
         <div class="fc-summary fc-note">
           <div><strong id="focusTotal">0</strong>计划课程</div>
-          <div><strong id="focusRunning">0</strong>运行中</div>
+          <div><strong id="focusRunning">0</strong>监控中</div>
           <div><strong id="focusWaiting">0</strong>等待开放</div>
           <div><strong id="focusSuccess">0</strong>已选上</div>
         </div>
@@ -193,7 +193,7 @@ body:has(#focusDialog[open]){overflow:hidden}
       </section>
       <div id="focusWeek"></div>
     </div>
-    <footer class="fc-footer fc-note">返回工作台不会停止监控。选课结果以教务系统为准。</footer>
+    <footer class="fc-footer fc-note">返回工作台不会停止监控。如遇验证或提交结果不明，请先到教务官网核对已选课程，避免重复提交。</footer>
   </div>
 </dialog>
 <script>
@@ -235,7 +235,6 @@ body:has(#focusDialog[open]){overflow:hidden}
     const text = String(value);
     if (node.textContent !== text) node.textContent = text;
   }
-  const labels = {idle:'待启动', running:'运行中', success:'已成功', failed:'失败', stopped:'已停止', cooldown:'冷却中', verification:'需验证', unknown:'结果未知'};
   function element(tag, className, text) {
     const node = document.createElement(tag);
     node.className = className;
@@ -249,8 +248,8 @@ body:has(#focusDialog[open]){overflow:hidden}
     const {waiting,running} = monitorCounts(items);
     dialog.dataset.stopping = String(stopping);
     dialog.dataset.mode = syncFailed ? 'error' : active && running ? 'running' : active && waiting ? 'waiting' : 'idle';
-    updateText(find('focusTerm'), displayedPlan ? termLabel(displayedPlan) : '');
-    updateText(find('focusMode'), stopping ? '正在请求停止' : syncFailed ? '同步失败 · 显示上次状态' : active ? (running ? (waiting ? '任务运行中 · 部分等待开放' : '任务运行中') : waiting ? '等待选课阶段开放' : '监控已开启 · 暂无运行任务') : '监控未运行');
+    updateText(find('focusTerm'), syncFailed ? '当前显示上次状态，请返回工作台刷新任务。' : displayedPlan ? termLabel(displayedPlan) : '');
+    updateText(find('focusMode'), stopping ? '正在请求停止' : syncFailed ? '任务同步失败' : active ? (running ? (waiting ? '监控中 · 部分等待开放' : '监控中') : waiting ? '等待选课阶段开放' : '监控已开启 · 暂无监控任务') : '监控未启动');
     updateNumber(find('focusTotal'), items.length);
     updateNumber(find('focusRunning'), running);
     updateNumber(find('focusWaiting'), waiting);
@@ -280,14 +279,15 @@ body:has(#focusDialog[open]){overflow:hidden}
         item.dataset.status = badge.dataset.status = segment.dataset.status = visualStatus;
       }
       updateText(name, task.course_name || task.course_id || '课程名称未提供');
-      updateText(badge, taskState(task) || labels[task.status] || '状态未识别');
+      updateText(badge, taskState(task));
       segment.title = (task.course_name || task.course_id || '课程') + ' · ' + badge.textContent;
       const checked = task.attempts && task.last_checked_at > 0 ? new Date(task.last_checked_at * 1000) : null;
       const time = checked && !Number.isNaN(checked.getTime()) ? campusClock.format(checked) : '未提供';
       updateText(meta, '检查 ' + (task.attempts ?? '—') + ' 次 · 上次检查 ' + time);
       updateText(message, task.last_msg || '');
       message.hidden = !task.last_msg || task.last_msg === badge.textContent;
-      const resultText = task.last_result && task.last_result !== task.last_msg ? task.last_result : '';
+      const resultText = [task.last_result, taskHint(task)]
+        .filter(text => text && text !== task.last_msg).join(' · ');
       updateText(result, resultText);
       result.hidden = !resultText;
       const nextItem = previousItem ? previousItem.nextSibling : list.firstChild;

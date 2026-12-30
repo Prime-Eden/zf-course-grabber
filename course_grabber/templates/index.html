@@ -423,8 +423,9 @@ input[type=checkbox],input[type=radio]{accent-color:var(--brand)}
     <h2 id="launchTitle"></h2>
     <p id="launchScope"></p>
     <ul id="launchCourses"></ul>
+    <small id="launchCheck"></small>
     <p id="launchNotice"></p>
-    <div class="tools"><button class="push" value="cancel" autofocus>取消</button><button class="btn-pri" value="accept" id="launchAccept"></button></div>
+    <div class="tools"><button class="push" value="cancel" autofocus>返回修改</button><button class="btn-pri" value="accept" id="launchAccept"></button></div>
   </form>
 </dialog>
 <dialog id="termDialog" aria-labelledby="termTitle" aria-describedby="termHelp">
@@ -1601,20 +1602,18 @@ function classScope(t){
   const count=t.choices.length||(t.target_jxb_id?1:0);
   return count>1?'首选 + '+(count-1)+' 个备选':count?'指定班级':'不限班';
 }
-function taskState(t){
-  return t.waiting_phase?'等待第'+t.waiting_phase+'阶段开放':t.prepared&&t.status==='idle'?'预备计划':'';
-}
+{% include 'task_status.js' %}
 function renderTasks(){
   const c=document.getElementById('taskList');
   document.getElementById('taskCount').textContent=tasks.length+' 门 · '+monitorSummary();
   if(!tasks.length){lastTaskMarkup=null;c.innerHTML='<div class="empty">从课程库选班，或恢复本学期计划</div>';return}
-  const labels={running:'监控中',success:'已选上',idle:'待启动',stopped:'已停止',failed:'未成功'};
   const html=tasks.map(t=>{
+    const hint=taskHint(t);
     const time=t.last_checked_at&&t.attempts?campusClock.format(t.last_checked_at*1000):'—';
     const tid=esc(t.task_id||t.course_id);
     const logs=(t.log||[]).slice(-60).map(esc).join('\n');
     return '<article class="task-item"><div><b>'+esc(t.course_name||'未命名课程')+'</b>'+
-      '<span class="task-state '+(t.waiting_phase?'waiting':esc(t.status))+'">'+esc(taskState(t)||labels[t.status]||t.status)+'</span>'+
+      '<span class="task-state '+(t.status==='running'&&t.waiting_phase?'waiting':esc(t.status))+'">'+esc(taskState(t))+'</span>'+
       '<div class="task-fields">'+
       (t.group_id?'<small>组 '+esc(t.group_id)+' · 已选 '+tasks.filter(x=>x.group_id===t.group_id&&x.status==='success').length+' / '+esc(t.group_limit)+' · '+tasks.filter(x=>x.group_id===t.group_id).length+' 门候选</small>':'')+
       '<small data-field="choices">'+classScope(t)+'</small>'+
@@ -1622,6 +1621,7 @@ function renderTasks(){
       '<small data-field="checked" title="北京时间">上次检查 '+time+'</small>'+
       '<small data-field="interval">设定间隔 '+esc(t.interval)+' s</small></div>'+
       '<button class="push" data-remove="'+esc(t.course_id)+'">移出计划</button></div>'+
+      (hint&&hint!==t.last_msg?'<p class="task-hint">'+esc(hint)+'</p>':'')+
       (logs?'<details data-tid="'+tid+'"><summary>'+esc(t.last_msg===taskState(t)?'任务日志':t.last_msg||'任务日志')+'</summary><pre>'+logs+'</pre></details>':esc(t.last_msg||''))+'</article>';
   }).join('');
   if(lastTaskMarkup===html)return;
@@ -1665,22 +1665,17 @@ function logAdd(msg){
   if(atEnd)box.scrollTop=box.scrollHeight;
 }
 
-let starting=false;
+let starting=false,renderLaunchCourses;
 const phaseOptions=document.querySelectorAll('#targetPhase input');
 const selectedPhase=()=>document.querySelector('#targetPhase :checked')?.value;
 function confirmLaunch(plan,round=null){
   const dialog=document.getElementById('launchDialog');
   document.getElementById('launchTitle').textContent=round?'请核实当前选课阶段':'确认开启自动选课';
   document.getElementById('launchScope').textContent=termLabel(plan)+' · 第'+plan.phase+'阶段 · 全部 '+tasks.length+' 门';
-  document.getElementById('launchCourses').replaceChildren(...tasks.map(t=>{
-    const li=document.createElement('li');
-    li.textContent=(t.course_name||'未命名课程')+' · '+classScope(t);
-    return li;
-  }));
+  renderLaunchCourses(plan);
   document.getElementById('launchNotice').textContent=round?
     (round.message||'教务未标明阶段。')+'\n请先核实当前为第'+plan.phase+'阶段。本次仅监控本轮，有余量时自动提交，关窗或换轮后停止。':
-    '请核对学期、课程和时间冲突，保持登录并让助手持续运行。\n指定阶段开放后将自动查询余量并提交选课。若已开放，将立即开始。'+
-    (tasks.some(t=>!t.choices.length&&!t.target_jxb_id)?'不限班课程会选择第一个有余量的班。':'');
+    '请保持登录并让助手持续运行。指定阶段开放后将自动查询余量并提交选课。若已开放，将立即开始。';
   document.getElementById('launchAccept').textContent=round?'已核实，启动本轮':'确认自动选课';
   dialog.returnValue='';
   dialog.showModal();
@@ -1722,7 +1717,11 @@ async function stopMon(){
     const d=await taskPost('monitor/stop',{});
     if(!d.ok)throw Error(d.message||d.error||'停止未确认');
     monitoring=false;planNotice('已停止全部监控');updateMonUI();await refreshTasks();
-  }catch(e){logAdd(e.message);alert('停止未确认，请核对任务状态。'+e.message)}
+  }catch(e){
+    const message='停止未确认，请刷新任务状态核对。'+e.message;
+    planNotice(message,true);
+    await refreshTasks();
+  }
 }
 
 function updateMonUI(){
@@ -2112,6 +2111,7 @@ async function boot(){
 
 function initPlanner(){
   {% include 'planner_rows.html' %}
+  {% include 'launch_review.js' %}
   el('saveCatalog').onclick=async e=>{
     const btn=e.currentTarget;
     const original=btn.textContent;
