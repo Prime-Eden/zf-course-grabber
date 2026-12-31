@@ -435,6 +435,12 @@ input[type=checkbox],input[type=radio]{accent-color:var(--brand)}
     <p id="launchScope"></p>
     <ul id="launchCourses"></ul>
     <small id="launchCheck"></small>
+    <fieldset id="watchChoice">
+      <legend>监控期间的显示方式</legend>
+      <label><input type="radio" name="watchMode" value="interactive" checked>交互试选<small>停留在工作台</small></label>
+      <label><input type="radio" name="watchMode" value="long">长时值守<small id="watchDelay"></small></label>
+      <small>两种模式都会自动选课，不按时长停止。返回工作台后，本轮不再自动进入 Focus。</small>
+    </fieldset>
     <p id="launchNotice"></p>
     <div class="tools"><button class="push" value="cancel" autofocus>返回修改</button><button class="btn-pri" value="accept" id="launchAccept"></button></div>
   </form>
@@ -559,6 +565,7 @@ input[type=checkbox],input[type=radio]{accent-color:var(--brand)}
     <button class="fold-tools" aria-expanded="true" aria-controls="taskTools" data-label="工具"></button>
   </div>
   <div id="taskList"><div class="empty">正在读取任务…</div></div>
+  <div id="watchSummary" hidden></div>
   <div id="launchError" role="alert"></div>
   <div class="panel-f">
     <div id="targetPhase" role="radiogroup" aria-label="目标阶段" aria-describedby="phaseHint" onchange="updateMonUI()">
@@ -1759,6 +1766,7 @@ async function readTasks(save){
       for(const option of phaseOptions)option.checked=option.value===suggestion;
     }
     renderTasks();updateMonUI();
+    observeWatch(d);
     window.courseNavigation?.observe(d);
     if(save){
       const savedTerm=!tasks.length&&lastPlan?.owner===d.owner?lastPlan:target;
@@ -1902,6 +1910,8 @@ const phaseOptions=document.querySelectorAll('#targetPhase input');
 const selectedPhase=()=>document.querySelector('#targetPhase :checked')?.value;
 function confirmLaunch(plan,round=null){
   const dialog=document.getElementById('launchDialog');
+  document.getElementById('watchChoice').hidden=!!plan.append_id||!document.getElementById('watchDelay').textContent;
+  dialog.querySelector('[value="interactive"]').checked=true;
   document.getElementById('launchTitle').textContent=plan.append_id?'确认追加监控':'确认开启自动选课';
   document.getElementById('launchScope').textContent=termLabel(plan)+' · 第'+plan.phase+'阶段 · '+(plan.append_id?'仅追加下列课程，原监控继续':'全部 '+tasks.length+' 门');
   renderLaunchCourses(plan);
@@ -1928,6 +1938,7 @@ async function startMon(appendId){
     if(!review.ok)throw Error(review.message||'无法核对选课阶段');
     if(Number.isInteger(review.confirmation))plan.confirmation=review.confirmation;
     if(!await confirmLaunch(plan,review.round_hint))return;
+    if(!appendId)plan.mode=document.querySelector('#watchChoice :checked').value;
     updateMonUI();
     if(!riskAccepted){
       const ad=await taskPost('grab/accept-risk',{});

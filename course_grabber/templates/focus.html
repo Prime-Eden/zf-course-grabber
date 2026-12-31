@@ -124,6 +124,7 @@ body:has(#focusDialog[open]){overflow:hidden}
   #focusDialog .fc-flow::before,#focusDialog .fc-flow::after{filter:blur(40px)}
 }
 #focusDialog:not([open]) *,#focusDialog:not([open]) *::before,#focusDialog:not([open]) *::after{animation:none!important}
+#focusDialog[data-light] .fc-flow{display:none}
 @media(prefers-reduced-motion:reduce){
   #focusDialog *,#focusDialog *::before,#focusDialog *::after{animation:none!important;transition:none!important}
   #focusDialog .fc-flow .fc-stream{opacity:0}
@@ -176,7 +177,7 @@ body:has(#focusDialog[open]){overflow:hidden}
     </header>
     <p id="focusStopMessage" role="status"></p>
     <div class="fc-heading">
-      <div><h3 id="focusMode" role="status"></h3><p class="fc-note" id="focusTerm"></p></div>
+      <div><h3 id="focusMode" role="status"></h3><p class="fc-note" id="focusTerm"></p><p class="fc-note" id="focusWatch"></p></div>
       <button class="fc-stamp" onclick="showTimeInfo()" aria-haspopup="dialog" title="查看时间与同步说明"><span id="focusDate"></span><time id="focusTime"></time>北京时间 · <span id="focusSync"></span></button>
     </div>
     <div class="fc-main">
@@ -221,7 +222,7 @@ body:has(#focusDialog[open]){overflow:hidden}
     const digits = [...text].map((digit, index) => {
       const span = element('span', '', digit);
       span.setAttribute('aria-hidden', 'true');
-      if (previous != null && previous[index] !== digit && !reducedMotion.matches) {
+      if (previous != null && previous[index] !== digit && !reducedMotion.matches && !dialog.hasAttribute('data-light')) {
         const animation = span.animate([{transform:'translateY(5px)',opacity:.35},{transform:'translateY(0)',opacity:1}], {duration:180,easing:'cubic-bezier(.2,.8,.2,1)'});
         numberAnimations.add(animation);
         animation.onfinish = () => numberAnimations.delete(animation);
@@ -311,6 +312,30 @@ body:has(#focusDialog[open]){overflow:hidden}
   const week=document.getElementById('xkSchedulePanel');
   const anchor=document.createComment('week');
   week.before(anchor);
+  let watchKey='', dismissed='';
+  window.observeWatch = function ({owner,watch}) {
+    const label=document.getElementById('watchSummary');
+    const delay=watch?.focus_after_seconds;
+    const interval=delay%60===0?delay/60+' 分钟':delay+' 秒';
+    updateText(document.getElementById('watchDelay'),watch?
+      (Number.isFinite(delay)?'满 '+interval+' 后':'持续监控后')+'自动进入轻量 Focus':'');
+    const long=watch?.mode==='long';
+    watchKey=long && watch.active && owner && watch.run_id ? owner+':'+watch.run_id : '';
+    dialog.toggleAttribute('data-light',!!watchKey);
+    const seconds=Math.floor(watch?.elapsed_seconds||0);
+    const duration=Math.floor(seconds/60)+' 分 '+seconds%60+' 秒';
+    const reason={throttle:'限流冷却中',session:'请重新登录',verification:'请到官网核实',
+      outcome_unknown:'结果未知，请先复核',stopped:'已停止'}[watch?.reason];
+    const text=watch?.run_id ? [(watch.active?'本轮':'上次'),long?'长时值守':'交互试选',duration,reason].filter(Boolean).join(' · ') : '';
+    label.hidden=!text;
+    updateText(label,text);
+    updateText(find('focusWatch'),text);
+    if(!watchKey || !monitoring || !watch.focus_due || dismissed===watchKey || document.hidden ||
+       activePage!=='xk' || starting || stopping || document.querySelector('dialog[open]') ||
+       document.activeElement.matches('input,textarea,select,[contenteditable]'))return;
+    try{if(sessionStorage.getItem('focus-dismissed')===watchKey)return}catch{}
+    window.openFocus();
+  };
   window.openFocus = function () {
     find('focusStopMessage').textContent = '';
     if (dialog.open) return;
@@ -321,7 +346,15 @@ body:has(#focusDialog[open]){overflow:hidden}
     window.renderFocus();
   };
   find('focusClose').addEventListener('click', () => dialog.close());
-  dialog.addEventListener('close', () => { if (!dialog.open) { stopNumberAnimations(); anchor.after(week); } });
+  dialog.addEventListener('close', () => {
+    if(dialog.open)return;
+    if(watchKey){
+      dismissed=watchKey;
+      try{sessionStorage.setItem('focus-dismissed',dismissed)}catch{}
+    }
+    stopNumberAnimations();
+    anchor.after(week);
+  });
   find('focusStop').addEventListener('click', async () => {
     if (stopping || !monitoring) return;
     stopping = true;

@@ -178,10 +178,70 @@ class DashboardResizeTests(unittest.TestCase):
                 page.locator('#launchAccept').click()
             plan = request.value.post_data_json
             self.assertEqual((plan['phase'], plan['confirmation']), ('2', 7))
+            self.assertEqual(plan['mode'], 'interactive')
             page.locator('#launchDialog').wait_for(state='hidden')
             page.locator('#targetPhase input[value="3"]').check()
             page.evaluate('refreshTasks()')
             self.assertEqual(page.evaluate('selectedPhase()'), '3')
+
+    def test_long_watch_cancel_and_confirm(self):
+        with self.dashboard() as page:
+            posts = []
+            task = dict(task_id='A', course_id='A', course_name='数学', status='idle',
+                        kklxdm='10', choices=[], attempts=0, interval=1, log=[])
+            page.route('**/api/tasks', lambda route: route.fulfill(json=dict(
+                ok=True, monitoring=False, owner='demo', tasks=[task],
+                watch=dict(active=False, focus_after_seconds=300),
+                term=dict(xnm='2026', xqm='12', suggested_phase='2'))))
+            page.on('request', lambda req: posts.append(req.url.split('/api/')[-1])
+                    if req.method == 'POST' else None)
+            page.evaluate('refreshTasks()')
+            page.locator('#startBtn').click()
+            page.locator('#watchChoice [value=long]').check()
+            self.assertIn('5 分钟', page.locator('#watchDelay').inner_text())
+            page.locator('#launchDialog [value=cancel]').click()
+            self.assertEqual(posts, ['monitor/review'])
+            page.locator('#startBtn').click()
+            page.locator('#launchDialog').wait_for()
+            self.assertTrue(page.locator('#watchChoice [value=interactive]').is_checked())
+            page.locator('#watchChoice [value=long]').check()
+            with page.expect_request('**/api/monitor/start') as request:
+                page.locator('#launchAccept').click()
+            self.assertEqual(request.value.post_data_json['mode'], 'long')
+            self.assertEqual(posts, ['monitor/review', 'monitor/review', 'grab/accept-risk', 'monitor/start'])
+
+    def test_watch_focus_uses_only_existing_snapshots(self):
+        with self.dashboard() as page:
+            calls = []
+            page.on('request', lambda req: calls.append(req.url))
+            focus = page.locator('#focusDialog')
+            def observe(run='one', mode='long', active=True, due=True):
+                page.evaluate('d=>{monitoring=d.watch.active;observeWatch(d)}', dict(
+                    owner='demo', watch=dict(run_id=run, mode=mode, active=active,
+                                            elapsed_seconds=310, focus_due=due)))
+            observe(mode='interactive')
+            observe(due=False)
+            observe(active=False)
+            self.assertTrue(focus.is_hidden())
+            self.assertIn('上次', page.locator('#watchSummary').inner_text())
+            page.locator('#searchKw').focus()
+            observe()
+            self.assertTrue(focus.is_hidden())
+            page.evaluate('document.activeElement.blur()')
+            observe()
+            self.assertTrue(focus.is_visible())
+            self.assertTrue(focus.locator('.fc-flow').is_hidden())
+            page.locator('#focusClose').click()
+            page.wait_for_function("sessionStorage.getItem('focus-dismissed')==='demo:one'")
+            observe()
+            self.assertTrue(focus.is_hidden())
+            self.assertEqual(calls, [])
+            page.reload()
+            page.get_by_text('从课程库选班').wait_for()
+            observe()
+            self.assertTrue(focus.is_hidden())
+            observe(run='two')
+            self.assertTrue(focus.is_visible())
 
     def test_append_confirms_only_new_task(self):
         with self.dashboard() as page:
@@ -201,6 +261,7 @@ class DashboardResizeTests(unittest.TestCase):
             plan = request.value.post_data_json
             self.assertEqual((plan['append_id'], plan['phase']), ('B', '2'))
             self.assertEqual(plan['task_ids'], ['A', 'B'])
+            self.assertNotIn('mode', plan)
 
     def test_fold_and_week_scale_survive_reload(self):
         with self.dashboard() as page:

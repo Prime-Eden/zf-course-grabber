@@ -247,6 +247,15 @@ body:has(#loginSec:not(.hidden)){background:radial-gradient(ellipse at 50% 0,var
 #launchCheck,.launch-choice small{display:block;color:var(--text-2);font-size:12px}
 #launchCourses .launch-warning{color:var(--warn);font-size:13px}
 #launchNotice{white-space:pre-line;color:var(--text-2)}
+#watchChoice{border:0;padding:0;margin:12px 0;min-width:0;font-size:14px}
+#watchChoice:not([hidden]){display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+#watchChoice legend{padding:0 0 6px;font-weight:600}
+#watchChoice label{cursor:pointer;border:1px solid var(--border);padding:9px;border-radius:10px}
+#watchChoice label:has(:checked){border-color:var(--brand);background:var(--brand-soft);color:var(--brand)}
+#watchChoice input{margin-right:6px}
+#watchChoice small{display:block;font-size:12px;line-height:1.5;color:var(--text-2)}
+#watchChoice>small{grid-column:1/-1}
+#watchSummary{padding:5px 14px;font-size:12px;background:var(--raised);color:var(--text-2);font-variant-numeric:tabular-nums}
 #launchDialog .tools{display:flex;gap:8px;flex-wrap:wrap;margin:18px 0 0}
 #launchError:not(:empty){color:var(--err);padding:8px 14px;font-size:13px;overflow-wrap:anywhere}
 .task-item b{font-size:14px;font-weight:600;line-height:1.55;color:var(--text)}

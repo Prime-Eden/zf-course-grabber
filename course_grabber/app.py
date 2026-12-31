@@ -471,8 +471,12 @@ def api_tasks():
     if not cm:
         return jsonify({'ok': False, 'tasks': []})
     snapshot = cm.get_status()
+    watch = snapshot.get('watch')
+    if watch is not None:
+        from watch_policy import DEFAULT_FOCUS_AFTER_SECONDS
+        watch = dict(watch, focus_after_seconds=DEFAULT_FOCUS_AFTER_SECONDS)
     return jsonify(ok=True, tasks=snapshot['tasks'], monitoring=snapshot['status'] == 'running',
-                   term=snapshot['term'], owner=_plan_owner(cm))
+                   term=snapshot['term'], owner=_plan_owner(cm), watch=watch)
 
 
 def _plan_owner(cm):
@@ -672,7 +676,14 @@ def api_monitor_start(review=False):
     if 'append_id' in data:
         ok, msg = cm.append_monitor(data['append_id'], data.get('phase'), displayed)
         return jsonify(ok=ok, message=msg)
-    ok, msg = cm.start_monitoring(data.get('phase'), data.get('confirmation'), displayed=displayed)
+    mode = data.get('mode', 'interactive')
+    if mode not in ('interactive', 'long'):
+        return jsonify(ok=False, message='请重新选择值守模式')
+    if mode == 'long' and cm.get_status().get('watch') is None:
+        return jsonify(ok=False, message='当前版本暂不支持长时值守，请使用交互试选')
+    options = {'mode': mode} if mode == 'long' else {}
+    ok, msg = cm.start_monitoring(data.get('phase'), data.get('confirmation'),
+                                  displayed=displayed, **options)
     if ok:
         # 监控初始化期间可能已换登录，不能重新启动旧会话的心跳。
         with _login_lock:
@@ -704,6 +715,7 @@ def api_status():
         'status': snapshot['status'],
         'tasks': snapshot['tasks'],
         'writes': snapshot['writes'],
+        'watch': snapshot.get('watch'),
         'term': snapshot['term'],
         'categories': snapshot['categories'],
         'risk_accepted': cm.risk_accepted,
