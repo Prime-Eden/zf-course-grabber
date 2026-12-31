@@ -10,6 +10,7 @@ from typing import Literal
 
 if __package__:
     from .cache_retention import select_evictions
+    from .watch_policy import watch_snapshot
     from . import course_catalog as catalog
     from . import selection_context as selection
     from .course_directory import (
@@ -18,6 +19,7 @@ if __package__:
         XK_CLASS_FIELDS, _xk_url)
 else:  # run.py 和本地工具从 course_grabber 目录直接导入
     from cache_retention import select_evictions
+    from watch_policy import watch_snapshot
     import course_catalog as catalog
     import selection_context as selection
     from course_directory import (
@@ -323,6 +325,10 @@ class CourseManager(CourseDirectory):
         self._drops = {}
         self._write_sequence = 0
         self._start_generation = 0
+        self._watch_id = None
+        self._watch_mode = 'interactive'
+        self._watch_started = self._watch_ended = None
+        self._watch_reason = None
         self.tasks: dict[str, GrabTask] = {}
         self._threads: dict[str, threading.Thread] = {}
         self._stop_events: dict[str, threading.Event] = {}
@@ -511,7 +517,7 @@ class CourseManager(CourseDirectory):
             self._phase_prompt = None
             for cid, task in self.tasks.items():
                 if task.status == TaskStatus.RUNNING:
-                    self.stop_task(cid)
+                    self.stop_task(cid, reason=reason)
                     task.last_message = message + '，如已发起选课请人工复核'
                     task.add_log(task.last_message)
 
@@ -649,7 +655,7 @@ class CourseManager(CourseDirectory):
                 context['browse_id'] = previous['browse_id']
         if term and term != (self.xnm, self.xqm):
             if term != self._prepared_term():
-                self.stop_monitoring()
+                self.stop_monitoring(reason='term_changed')
             self.xnm, self.xqm = term
         self._selection_context = context
         self._invalidate_runs(context)
@@ -1014,7 +1020,7 @@ class CourseManager(CourseDirectory):
                     or not self.risk_accepted or run.user != getattr(self.session, 'username', None)
                     or (run.active_round and not self._eligible(cid, run, context))
                     or (context['open'] and not context['phase'] and run.confirmation is None)):
-                self.stop_task(cid)
+                self.stop_task(cid, reason='context_changed')
                 reason = ('本轮已开放，阶段不明，请点击启动并确认本轮'
                           if context and context['open'] and not context['phase'] and not run.active_round
                           else '入口变化或刷新失败，请重新确认阶段并启动')
@@ -1072,7 +1078,9 @@ class CourseManager(CourseDirectory):
             return dict(ok=True, confirmation=self._start_generation,
                         round_hint='教务仅标明轮次，请核实目标阶段' + self._round_description(context['fields']))
 
-    def start_monitoring(self, phase='2', confirmation=None, *, displayed=None):
+    def start_monitoring(self, phase='2', confirmation=None, *, displayed=None, mode='interactive'):
+        if mode not in ('interactive', 'long'):
+            return False, '请核对监控模式'
         with self._task_lock:
             if not self.tasks:
                 return False, "没有可监控的任务"
@@ -1118,7 +1126,7 @@ class CourseManager(CourseDirectory):
                     return False, '入口已变化，请重新启动'
                 # 弹窗令牌只消费一次。启动后按轮次、开放时段和板块身份核对每次刷新。
                 confirmation = self._block_scope(context)
-            count = sum(bool(self._start_run(cid, MonitorRun(user, phase, confirmation))) for cid, task in tasks
+            count = sum(bool(self._start_run(cid, MonitorRun(user, phase, confirmation), mode)) for cid, task in tasks
                         if self.tasks.get(cid) is task and task.status != TaskStatus.SUCCESS)
             return (True, f'已启动 {count} 个任务') if count else (False, '本学期没有可启动的任务')
 
@@ -1127,18 +1135,18 @@ class CourseManager(CourseDirectory):
         if self.browser:
             self.browser.close()
 
-    def stop_monitoring(self):
+    def stop_monitoring(self, *, reason='stopped'):
         with self._task_lock:
             self._start_generation += 1
             for cid in self.tasks:
-                self.stop_task(cid)
+                self.stop_task(cid, reason=reason)
             self.status = "idle"
         return True, "已停止"
 
     def start_task(self, course_id):
         return self._start_run(course_id, MonitorRun(getattr(self.session, 'username', None), '2', None))
 
-    def _start_run(self, course_id, ev):
+    def _start_run(self, course_id, ev, mode='interactive'):
         with self._task_lock:
             task = self.tasks.get(course_id)
             thread = self._threads.get(course_id)
@@ -1159,15 +1167,37 @@ class CourseManager(CourseDirectory):
             if self._eligible(course_id, ev, self._selection_context):
                 ev.active_round = self._round(self._selection_context)
             task.last_message = '开始监控' if ev.active_round else f'等待第{ev.phase}阶段开放'
+            new_watch = self.status != 'running'
             task.status = TaskStatus.RUNNING
             self.status = "running"
             task.add_log("开始监控")
             t = threading.Thread(target=self._watch_loop, args=(course_id, ev), daemon=True)
             self._threads[course_id] = t
             t.start()
+            if new_watch:
+                self._watch_id = uuid4().hex
+                self._watch_mode = mode
+                self._watch_started = time.monotonic()
+                self._watch_ended = self._watch_reason = None
             return True
 
-    def stop_task(self, course_id):
+    def _finish_watch(self, reason):
+        if self._watch_id and self._watch_ended is None:
+            self._watch_ended = time.monotonic()
+            self._watch_reason = reason
+
+    def _watch_snapshot(self):
+        if not self._watch_id:
+            return watch_snapshot()
+        active = self._watch_ended is None
+        end = time.monotonic() if active else self._watch_ended
+        reason = self._watch_reason
+        if active and time.perf_counter() < self._cooldown_until:
+            reason = 'throttle'
+        return watch_snapshot(run_id=self._watch_id, mode=self._watch_mode, active=active,
+                              elapsed_seconds=max(0., end - self._watch_started), reason=reason)
+
+    def stop_task(self, course_id, *, reason='stopped'):
         with self._task_lock:
             self._start_generation += 1
             ev = self._stop_events.get(course_id)
@@ -1181,6 +1211,7 @@ class CourseManager(CourseDirectory):
                     t.status == TaskStatus.RUNNING for t in self.tasks.values()
                 ):
                     self.status = "idle"
+                    self._finish_watch(reason)
 
     def set_task_interval(self, course_id, task_id, interval):
         with self._task_lock:
@@ -1257,7 +1288,8 @@ class CourseManager(CourseDirectory):
                 task.last_result = result.get("summary", "")
                 delay = max(delay, min(self._cooldown_until - time.perf_counter(), threading.TIMEOUT_MAX))
                 if result.get('stop_monitor') or result.get('outcome_unknown'):
-                    self.stop_task(course_id)
+                    reason = 'outcome_unknown' if result.get('outcome_unknown') else result.get('reason', 'stopped')
+                    self.stop_task(course_id, reason=reason)
                     task.last_message = task.last_result
                     task.add_log(task.last_message)
                     return
@@ -1268,6 +1300,7 @@ class CourseManager(CourseDirectory):
                     self.last_global_result = result
                     if not any(t.status == TaskStatus.RUNNING for t in self.tasks.values()):
                         self.status = "grabbed"
+                        self._finish_watch('success')
                     return
                 task.last_message = result.get("summary", "暂无结果")
                 if result.get("log"):
@@ -1321,9 +1354,9 @@ class CourseManager(CourseDirectory):
         if not classes:
             err = class_payload.get('error', '') or ''
             if err in ('page_timeout', 'page_closed'):
-                return {'grabbed': False, 'read_error': True, 'page_retry': True, 'summary': PAGE_ERRORS[err]}
+                return {'grabbed': False, 'read_error': True, 'page_retry': True, 'reason': err, 'summary': PAGE_ERRORS[err]}
             if err in PAGE_ERRORS:
-                return {'grabbed': False, 'stop_monitor': True, 'summary': PAGE_ERRORS[err]}
+                return {'grabbed': False, 'stop_monitor': True, 'reason': err, 'summary': PAGE_ERRORS[err]}
             if err:
                 summary = {'session': '会话已过期，请重新登录',
                            'throttle': '请求过于频繁，已自动降速',
@@ -1886,6 +1919,7 @@ class CourseManager(CourseDirectory):
                 tasks.append(row)
             return {
                 "writes": writes,
+                "watch": self._watch_snapshot(),
                 "cache_excess": self._cache_excess.copy(),
                 "term": self._term_info(),
                 "status": self.status,

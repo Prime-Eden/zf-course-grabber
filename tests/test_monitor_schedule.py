@@ -27,6 +27,49 @@ class MonitorScheduleTests(unittest.TestCase):
     def advance(self, seconds):
         self.clock += seconds
 
+    def test_watch_clock_survives_append_refresh_and_freezes_when_stopped(self):
+        cm = self.manager
+        cm.add_course('A', kklxdm='10')
+        with patch.object(courses.time, 'monotonic', lambda: self.clock), patch.object(cm, '_init_selection'):
+            self.assertFalse(cm.start_monitoring(mode='invalid')[0])
+            self.assertIsNone(cm.get_status()['watch']['run_id'])
+            self.assertTrue(cm.start_monitoring(mode='long')[0])
+        first = cm.get_status()['watch']['run_id']
+        event = cm._stop_events['A']
+        cm.add_course('B', kklxdm='10')
+        ids = [task.task_id for task in cm.tasks.values()]
+        with patch.object(courses.time, 'monotonic', lambda: self.clock):
+            self.advance(299)
+            prime_monitor(cm)
+            self.assertTrue(cm.append_monitor(ids[-1], '2', ('2026', '3', ids))[0])
+            self.assertFalse(cm.get_status()['watch']['focus_due'])
+            self.advance(1)
+            state = cm.get_status()['watch']
+            self.assertEqual((state['run_id'], state['mode'], state['elapsed_seconds']), (first, 'long', 300))
+            self.assertTrue(state['focus_due'])
+            self.assertIs(cm._stop_events['A'], event)
+            self.assertFalse(event.is_set())
+            cm.stop_task('A')
+            self.assertTrue(cm.get_status()['watch']['active'])
+            self.advance(1)
+            cm.stop_monitoring()
+            self.advance(60)
+            stopped = cm.get_status()['watch']
+            self.assertEqual((stopped['run_id'], stopped['elapsed_seconds'], stopped['reason']), (first, 301, 'stopped'))
+            self.assertFalse(stopped['focus_due'])
+            with patch.object(cm, '_init_selection'):
+                self.assertFalse(cm.start_monitoring()[0])  # stale evidence
+            self.assertEqual(cm.get_status()['watch'], stopped)
+            prime_monitor(cm)
+            self.assertTrue(cm.start_task('A'))
+            restarted = cm.get_status()['watch']
+            self.assertNotEqual(restarted['run_id'], first)
+            self.assertEqual((restarted['mode'], restarted['elapsed_seconds']), ('interactive', 0))
+            cm._stop_for_access_check('session')
+            self.assertEqual(cm.get_status()['watch']['reason'], 'session')
+        self.session._req.assert_not_called()
+        self.assertFalse(cm._writes)
+
     def run_one_cycle(self, n=1, duration=0.12, interval=0.1):
         for i in range(n):
             cid = str(i)
