@@ -1,6 +1,7 @@
 # Course module - domain model for course monitoring and sniping
 import contextlib
 import json, re, time, threading, random
+from collections import Counter
 from dataclasses import dataclass, field
 from email.utils import parsedate_to_datetime
 from enum import Enum
@@ -8,6 +9,7 @@ from uuid import uuid4
 from typing import Literal
 
 if __package__:
+    from .cache_retention import select_evictions
     from . import course_catalog as catalog
     from . import selection_context as selection
     from .course_directory import (
@@ -15,6 +17,7 @@ if __package__:
         BLOCK_MAX_WINDOWS, BLOCK_CACHE_TTL, SEARCH_PAGE_SIZE, XK_PART_FIELDS,
         XK_CLASS_FIELDS, _xk_url)
 else:  # run.py 和本地工具从 course_grabber 目录直接导入
+    from cache_retention import select_evictions
     import course_catalog as catalog
     import selection_context as selection
     from course_directory import (
@@ -354,6 +357,70 @@ class CourseManager(CourseDirectory):
         self.risk_accepted = False
         self._phase_prompt = None
         self._class_cache = {}
+        self._read_pins = Counter()
+        self._cache_excess = {}
+
+    @contextlib.contextmanager
+    def _pin_read(self, key):
+        with self._block_cache_lock:
+            self._read_pins[key] += 1
+        try:
+            yield
+        finally:
+            with self._block_cache_lock:
+                self._read_pins[key] -= 1
+                if not self._read_pins[key]:
+                    del self._read_pins[key]
+
+    def find_course_category(self, course_id, max_pages=1, context=None):
+        context = context or self._read_context()
+        key = (*context['term'], context['generation'], str(course_id).strip())
+        cached = self._course_category.get(key)
+        if cached is not None:
+            return cached
+        with self._pin_read(key):
+            return super().find_course_category(course_id, max_pages, context)
+
+    def _trim_read_caches(self, context):
+        # 仅在发布成功后处理旧作用域。目录读取可能持锁等待网络，不阻塞入口刷新。
+        with self._task_lock:
+            if not self._context_current(context) or context['phase_error']:
+                return
+            terms = {context['term']} | {(t.xnm, t.xqm) for t in self.tasks.values()
+                                       if t.status == TaskStatus.RUNNING}
+        if not self._block_cache_lock.acquire(blocking=False):
+            return
+        try:
+            if not self._context_current(context):
+                return
+            now = self._now()
+            pinned = set(self._read_pins)
+            terms.update(key[:2] if len(key) == 4 else key[1:3] for key in pinned)
+
+            def trim(name, entries, limit, valid, timestamp, *related):
+                if len(entries) <= limit:
+                    self._cache_excess[name] = 0
+                    return
+                meta = {k: dict(valid=valid(k), last_used=timestamp(k)) for k in entries.copy()}
+                keep = pinned | {k for k, v in meta.items() if v['valid']}
+                remove, self._cache_excess[name] = select_evictions(meta, keep, limit)
+                for key in remove:
+                    for cache in related:
+                        cache.pop(key, None)
+
+            trim('classes', self._class_cache, 128, lambda k: k[4] == context['browse_id'],
+                 lambda k: self._class_cache[k]['ts'], self._class_cache)
+            trim('categories', self._course_category, 64, lambda k: k[2] == context['generation'],
+                 lambda k: k[2], self._course_category)
+            blocks = dict.fromkeys((*self._block_cache, *self._block_ts, *self._block_source))
+
+            def stamp(k):
+                return self._block_cache.get(k, {}).get('ts', self._block_ts.get(k)) or 0
+
+            trim('blocks', blocks, 32, lambda k: k[:2] in terms or now - stamp(k) < BLOCK_CACHE_TTL,
+                 stamp, self._block_cache, self._block_source, self._block_ts)
+        finally:
+            self._block_cache_lock.release()
 
     def _now(self):
         return time.time()
@@ -559,7 +626,9 @@ class CourseManager(CourseDirectory):
             self._pending_context = context
             self._publish_selection(context)
             self._head_error = '' if head_ok else '补头失败或缺失，本轮禁止提交'
-            return bool(context['term']), categories
+        if head_ok:
+            self._trim_read_caches(context)
+        return bool(context['term']), categories
 
     _evidence_term = staticmethod(selection.evidence_term)
 
@@ -627,7 +696,8 @@ class CourseManager(CourseDirectory):
             context = dict(pending, term=term, source='manual', generation=self._selection_generation)
             self._pending_context = context
             self._publish_selection(context)
-            return True, '目标学期已确认；此操作不启动监控，也不确认目标阶段'
+        self._trim_read_caches(context)
+        return True, '目标学期已确认；此操作不启动监控，也不确认目标阶段'
 
     def _context_current(self, context, write=False):
         return (context is not None and context is self._selection_context
@@ -1377,11 +1447,17 @@ class CourseManager(CourseDirectory):
         context = context or self._read_context()
         xnm, xqm = context['term'] if xnm is None and xqm is None else (xnm, xqm)
         cache_key = (str(course_id), xnm, xqm, kklxdm, context['browse_id'])
+        with self._pin_read(cache_key) if use_cache else contextlib.nullcontext():
+            return self._query_classes(course_id, xnm, xqm, kklxdm, use_cache, context, run, cache_key)
+
+    def _query_classes(self, course_id, xnm, xqm, kklxdm, use_cache, context, run, cache_key):
         if use_cache:
             with self._block_cache_lock:
                 ent = self._class_cache.get(cache_key)
+            if not self._same_browse_scope(context):
+                return {"classes": [], "error": "上下文已变化，请重新查询"}
             if ent and self._now() - ent["ts"] < CLASS_CACHE_TTL:
-                return ent["data"]
+                return dict(ent['data'], source='cache', checked_at=ent['ts'])
 
         ctx = self._context_fields(xnm=xnm, xqm=xqm, kklxdm=kklxdm, context=context)
         info = context['fields']
@@ -1420,10 +1496,8 @@ class CourseManager(CourseDirectory):
             if use_cache and err in ("throttle", "network"):
                 with self._block_cache_lock:
                     ent = self._class_cache.get(cache_key)
-                if ent:
-                    stale = dict(ent["data"])
-                    stale["stale"] = True
-                    return stale
+                if ent and self._same_browse_scope(context):
+                    return dict(ent['data'], stale=True, source='cache', checked_at=ent['ts'])
             return {"classes": [], "error": err}
         if not (self._same_browse_scope(context) if use_cache else self._context_current(context)):
             return {"classes": [], "error": "上下文已变化，请重新查询"}
@@ -1435,7 +1509,11 @@ class CourseManager(CourseDirectory):
             self._record_browse_sample(context, ctx['kklxdm'], 'classes', (course_id, payload))
         if use_cache:
             with self._block_cache_lock:
-                self._class_cache[cache_key] = {"data": result, "ts": self._now()}
+                if not self._same_browse_scope(context):
+                    return {"classes": [], "error": "上下文已变化，请重新查询"}
+                stamp = self._now()
+                self._class_cache[cache_key] = {"data": result, "ts": stamp}
+                return dict(result, source='live', checked_at=stamp)
         return result
 
     def _invalidate_class_cache(self, course_id):
@@ -1808,6 +1886,7 @@ class CourseManager(CourseDirectory):
                 tasks.append(row)
             return {
                 "writes": writes,
+                "cache_excess": self._cache_excess.copy(),
                 "term": self._term_info(),
                 "status": self.status,
                 "tasks": tasks,
