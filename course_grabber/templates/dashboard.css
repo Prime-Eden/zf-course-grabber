@@ -318,8 +318,14 @@ body:has(#loginSec:not(.hidden)){background:radial-gradient(ellipse at 50% 0,var
 .course-row [aria-expanded=true] svg{transform:rotate(180deg)}
 .course-row:has([aria-expanded=true])>.course-item{border-color:var(--brand)}
 .course-row [aria-expanded=true]{border-color:var(--brand)}
-.cls-panel .c-meta,.cls-panel .course-item>div:first-child>div{font-size:13px!important}
 .cls-panel .course-item{gap:8px;overflow-wrap:anywhere}
+.class-facts{display:grid;gap:3px;min-width:0;line-height:1.45}
+.class-people,.class-seats{display:flex;align-items:baseline;flex-wrap:wrap;gap:2px 10px}
+.class-people,.class-time{font-size:14px;font-weight:650;color:var(--text)}
+.class-people span+span{padding-left:10px;border-left:1px solid var(--border-strong)}
+.class-time{color:var(--brand);white-space:pre-line;font-variant-numeric:tabular-nums}
+.class-group,.class-seats{color:var(--text-2);font-size:12px}
+.class-seats{font-variant-numeric:tabular-nums;align-items:center}
 .cls-panel button{margin-block:2px}
 .cls-panel strong{display:inline-block}
 #searchRes .empty{line-height:1.6}

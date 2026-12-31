@@ -1551,10 +1551,9 @@ function renderChoices(cls,detail={}){
     +'<label title="随计划保存，实际受调度及冷却影响">监控间隔 <select data-period><option value="">系统默认</option><option value="1">1 秒</option><option value="3">3 秒</option><option value="10">10 秒</option></select></label> '
     +'<button class="btn-pri" data-ordered disabled>按勾选顺序加入</button> <button data-any>不限班</button> '
     +'<button data-collapse style="font-size:11px;padding:2px 8px">收起</button></span></div>'
-    +cls.map(cl=>'<div class="course-item" style="padding:6px 0"><div><div style="font-size:12px;font-weight:500">'+esc(cl.extra&&cl.extra.jxb_mc?cl.extra.jxb_mc:'')+'</div>'
-    +'<div class="c-meta" style="font-size:11px">'+(cl.teacher?'<span>'+esc(cl.teacher)+'</span>':'')+(cl.location?'<span>'+esc(cl.location)+'</span>':'')+'</div>'
-    +(cl.time?'<div class="c-meta"><span>'+esc(cl.time)+'</span><strong data-conflict="'+esc(cl.time)+'"></strong></div>':'')
-    +(planning?'':'<div class="c-meta" style="font-size:11px">'+(cl.is_full?'<span class="tag tag-full">已满</span>':'<span class="tag tag-ok">余 '+esc(cl.remaining)+'</span>')+'<span class="tag tag-info">'+esc(cl.selected)+'/'+esc(cl.capacity)+'</span></div>')+'</div>'
+    +cls.map(cl=>'<div class="course-item"><div class="class-facts">'+classFacts(cl)
+    +(planning?'':'<div class="class-seats">'+(cl.is_full?'<span class="tag tag-full">已满</span>':'<span class="tag tag-ok">余 '+esc(cl.remaining)+'</span>')+
+      (cl.selected!=null&&cl.capacity!=null?'<span title="已选人数 / 容量">'+esc(cl.selected)+' / '+esc(cl.capacity)+'</span>':'')+'</div>')+'</div>'
     +'<div class="c-actions"><label><input type="checkbox" data-choice> <span>备选</span></label> <button class="btn-pri" data-single>仅此班</button></div></div>').join('')
   const order=[];
   const boxes=[...box.querySelectorAll('[data-choice]')];
@@ -1623,6 +1622,29 @@ async function onCacheFile(inp){
     if(d.ok)doSearch(searchPage,true)
   }catch(e){logAdd('导入异常：'+e.message)}
   inp.value='';
+}
+
+function groupLabel(name){
+  const label=String(name||'').trim();
+  return label==='未分组'?'':label;
+}
+function teacherNames(raw){
+  return String(raw||'').split(/<br\s*\/?>|[;；]/i).map(t=>{
+    const parts=t.trim().split('/');
+    return (/^[a-z]*\d+$/i.test(parts[0])&&parts[1]?parts[1]:parts[0]).trim();
+  }).filter(Boolean).join('、');
+}
+function classFacts(cl){
+  const teacher=teacherNames(cl.teacher),name=groupLabel(cl.extra?.jxb_mc);
+  const place=String(cl.location||'').replace(/<br\s*\/?>/gi,' · ').trim();
+  const time=String(cl.time||'').replace(/<br\s*\/?>/gi,'\n')
+    .replace(/星期([一二三四五六日])第(\d+)(?:-(\d+))?节/g,(_,day,a,b)=>
+      '周'+day+' '+a+(b?'–'+b:'')+' 节 ').replace(/\{([^{}]+)\}/g,'（$1）').trim();
+  return (teacher||place?'<div class="class-people">'+
+    (teacher?'<span title="'+esc(cl.teacher)+'">'+esc(teacher)+'</span>':'')+
+    (place?'<span>'+esc(place)+'</span>':'')+'</div>':'')+
+    (time?'<div class="class-time">'+esc(time)+' <strong data-conflict="'+esc(cl.time)+'"></strong></div>':'')+
+    (name||(!teacher&&!place&&!time)?'<div class="class-group">'+esc(name||cl.jxb_id||'班级信息待补')+'</div>':'');
 }
 
 async function taskPost(path,body){

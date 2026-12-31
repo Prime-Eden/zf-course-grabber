@@ -64,7 +64,7 @@
   };
   const basket=el('pickList'),feedback=el('pickFeedback'),undo=el('undoPick');
   let expanded='',results=[],previous=null;
-  const className=c=>c.class_name.trim()||c.jxb_id;
+  const className=c=>groupLabel(c.class_name)||c.jxb_id;
   const starts=['08:00','08:50','09:50','10:40','11:30','13:30','14:20','15:20','16:10','18:30','19:20','20:10'];
   const ends=['08:45','09:35','10:35','11:25','12:15','14:15','15:05','16:05','16:55','19:15','20:05','20:55'];
   function classInfo(row,c){
@@ -74,16 +74,16 @@
     return formatClassInfo({...c,teacher:current?.teacher||savedClass?.teacher||c.teacher,time:current?.time||savedClass?.time||c.time});
   }
   function formatClassInfo(c){
-    const teacher=String(c.teacher||'').split(/[;；]/)
-      .map(t=>t.split('/')[1]||t).filter(Boolean).join('、');
+    const teacher=teacherNames(c.teacher);
     const time=String(c.time||'').replace(/<br\s*\/?>/gi,' · ')
       .replace(/星期([一二三四五六日])第(\d+)(?:-(\d+))?节/g,(raw,day,start,end=start)=>
         starts[start-1]&&ends[end-1]&&+end>=+start?
           '周'+day+' '+start+(start===end?'':'–'+end)+' 节 · '+starts[start-1]+'–'+ends[end-1]+' ':raw)
       .replace(/\{([^{}]+)\}/g,'（$1）');
-    const name=className(c),number=name.match(/^\(\d{4}-\d{4}-\d+\)-.+-(\d+)$/)?.[1];
+    const name=groupLabel(c.class_name)||(!teacher&&!time?c.jxb_id:'');
+    const number=name.match(/^\(\d{4}-\d{4}-\d+\)-.+-(\d+)$/)?.[1];
     const label=number?'教学班 '+number:name;
-    return '<span class="pick-info"><strong>'+esc(label)+(teacher?' · '+esc(teacher):time?' · 教师待补':'')+'</strong>'+
+    return '<span class="pick-info"><strong>'+[teacher|| (time?'教师待补':''),c.location,label].filter(Boolean).map(esc).join(' · ')+'</strong>'+
       '<span>'+esc(time||(teacher?'时间待补':'教师、时间待补'))+'</span>'+
       (number?'<small>'+esc(name)+'</small>':'')+'</span>';
   }

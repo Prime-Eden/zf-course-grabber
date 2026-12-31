@@ -14,7 +14,7 @@ function launchRows(plan,items){
       const detail=online||local;
       const time=detail?.time||'';
       const info={jxb_id:id,class_name:detail?.extra?.jxb_mc||detail?.class_name||id,
-        teacher:detail?.teacher,time};
+        teacher:detail?.teacher,location:detail?.location,time};
       return {info,offline:!online&&!!local,times:xkParseTime(time),warnings:[]};
     });
     return {task,choices};
