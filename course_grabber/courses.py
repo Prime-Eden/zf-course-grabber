@@ -2,6 +2,7 @@
 import contextlib
 import json, re, time, threading, random
 from collections import Counter
+from concurrent.futures import Future
 from dataclasses import dataclass, field
 from email.utils import parsedate_to_datetime
 from enum import Enum
@@ -523,7 +524,7 @@ class CourseManager(CourseDirectory):
 
     def _xk_req(self, path, method="POST", data=None, expect_json=False, urgent=False,
                 *, operation: Literal['read', 'write'] = 'read', stop_event=None, before_send=None,
-                retry=True, browse_only=False):
+                retry=True, browse_only=False, browse_id=None):
         """选课会话共享平台冷却。写入至多发送一次，cooldown 表示尚未发送。"""
         route = path.partition('?')[0]
         via_page = self.browser is not None and route in (XK_CLASSES, *XK_SELECT_CANDIDATES)
@@ -534,9 +535,14 @@ class CourseManager(CourseDirectory):
             with self._task_lock:
                 if time.perf_counter() < self._cooldown_until or (stop_event and stop_event.is_set()):
                     return False
+                if browse_only and browse_id is not None and (
+                        not self._context_current(self._selection_context)
+                        or self._selection_context['browse_id'] != browse_id):
+                    return False
                 return not commit or before_send is None or before_send()
 
         permit.browse_only = browse_only
+        permit.browse_id = browse_id
         for attempt in range(retries + 1):
             if time.perf_counter() < self._cooldown_until:
                 return False, None, paused
@@ -658,6 +664,8 @@ class CourseManager(CourseDirectory):
                 self.stop_monitoring(reason='term_changed')
             self.xnm, self.xqm = term
         self._selection_context = context
+        if self.browser and previous and previous['browse_id'] != context['browse_id']:
+            self.browser.retire_browse(previous['browse_id'])
         self._invalidate_runs(context)
         self._categories = context['categories']
         self._initialized = True
@@ -1480,18 +1488,44 @@ class CourseManager(CourseDirectory):
         context = context or self._read_context()
         xnm, xqm = context['term'] if xnm is None and xqm is None else (xnm, xqm)
         cache_key = (str(course_id), xnm, xqm, kklxdm, context['browse_id'])
-        with self._pin_read(cache_key) if use_cache else contextlib.nullcontext():
-            return self._query_classes(course_id, xnm, xqm, kklxdm, use_cache, context, run, cache_key)
-
-    def _query_classes(self, course_id, xnm, xqm, kklxdm, use_cache, context, run, cache_key):
-        if use_cache:
+        if not use_cache or run is not None:
+            return self._query_classes(course_id, xnm, xqm, kklxdm, False, context, run)
+        with self._pin_read(cache_key):
             with self._block_cache_lock:
-                ent = self._class_cache.get(cache_key)
-            if not self._same_browse_scope(context):
-                return {"classes": [], "error": "上下文已变化，请重新查询"}
-            if ent and self._now() - ent["ts"] < CLASS_CACHE_TTL:
-                return dict(ent['data'], source='cache', checked_at=ent['ts'])
+                if not self._same_browse_scope(context):
+                    return {"classes": [], "error": "上下文已变化，请重新查询"}
+                ent = self._class_cache.setdefault(cache_key, {'ts': 0})
+                if 'data' in ent and self._now() - ent['ts'] < CLASS_CACHE_TTL:
+                    return dict(ent['data'], source='cache', checked_at=ent['ts'])
+                pending = ent.get('pending')
+                if pending is None:
+                    future = ent['pending'] = Future()
+            # 只有同一浏览作用域可合并。在锁外等待，监控与手动提交均不走这里。
+            if pending is not None:
+                return dict(pending.result())
+            try:
+                result = self._query_classes(course_id, xnm, xqm, kklxdm, True, context, None)
+                with self._block_cache_lock:
+                    if self._class_cache.get(cache_key) is not ent or not self._same_browse_scope(context):
+                        if not result.get('error'):
+                            result = {"classes": [], "error": "上下文已变化，请重新查询"}
+                    elif not result.get('error'):
+                        ent.update(data=result, ts=self._now())
+                        result = dict(result, source='live', checked_at=ent['ts'])
+                    elif result['error'] in ('throttle', 'network') and 'data' in ent:
+                        result = dict(ent['data'], stale=True, source='cache', checked_at=ent['ts'])
+                    future.set_result(result)
+                return result
+            except BaseException as exc:
+                future.set_exception(exc)
+                raise
+            finally:
+                with self._block_cache_lock:
+                    ent.pop('pending')
+                    if 'data' not in ent and self._class_cache.get(cache_key) is ent:
+                        del self._class_cache[cache_key]
 
+    def _query_classes(self, course_id, xnm, xqm, kklxdm, use_cache, context, run):
         ctx = self._context_fields(xnm=xnm, xqm=xqm, kklxdm=kklxdm, context=context)
         info = context['fields']
         data = {k: (ctx.get(k) or info.get(k, '') or ('0' if k == 'bklx_id' else ''))
@@ -1504,7 +1538,7 @@ class CourseManager(CourseDirectory):
         def begin_read():
             with self._task_lock:
                 if run is None:
-                    return self._context_current(context)
+                    return self._same_browse_scope(context) if use_cache else self._context_current(context)
                 if not self._eligible(course_id, run, context):
                     return False
                 run.read_started = time.perf_counter()
@@ -1518,19 +1552,13 @@ class CourseManager(CourseDirectory):
             expect_json=True,
             data=data,
             before_send=begin_read, stop_event=run, browse_only=use_cache,
+            browse_id=context['browse_id'] if use_cache else None,
         )
         if not ok:
             if err in PAGE_ERRORS:
                 return {"classes": [], "error": err, "message": PAGE_ERRORS[err]}
             if err == 'verification':
                 return {"classes": [], "error": err, "message": VERIFICATION_MESSAGE}
-            # 限流/网络是瞬时失败，旧数据聊胜于无（前端标「缓存余量」）；
-            # 会话失效必须如实上报，否则用户不知道该重登。
-            if use_cache and err in ("throttle", "network"):
-                with self._block_cache_lock:
-                    ent = self._class_cache.get(cache_key)
-                if ent and self._same_browse_scope(context):
-                    return dict(ent['data'], stale=True, source='cache', checked_at=ent['ts'])
             return {"classes": [], "error": err}
         if not (self._same_browse_scope(context) if use_cache else self._context_current(context)):
             return {"classes": [], "error": "上下文已变化，请重新查询"}
@@ -1540,13 +1568,6 @@ class CourseManager(CourseDirectory):
         result = {"classes": parsed["classes"]}
         if use_cache and run is None and (xnm, xqm) == context['term'] and result['classes']:
             self._record_browse_sample(context, ctx['kklxdm'], 'classes', (course_id, payload))
-        if use_cache:
-            with self._block_cache_lock:
-                if not self._same_browse_scope(context):
-                    return {"classes": [], "error": "上下文已变化，请重新查询"}
-                stamp = self._now()
-                self._class_cache[cache_key] = {"data": result, "ts": stamp}
-                return dict(result, source='live', checked_at=stamp)
         return result
 
     def _invalidate_class_cache(self, course_id):

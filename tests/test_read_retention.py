@@ -76,3 +76,43 @@ class ReadRetentionTests(unittest.TestCase):
         self.assertEqual(cm._writes[key]['state'], 'unknown')
         self.assertEqual(cm.get_course_detail('0', '10')['source'], 'cache')
         self.assertEqual(cm._xk_req.call_count, 129)
+
+    def test_only_browse_shares_inflight_and_invalidation_wins(self):
+        cm = self.cm
+        entered, joined, release = Event(), Event(), Event()
+
+        def slow(*args, **kwargs):
+            if kwargs['browse_only']:
+                entered.set()
+                release.wait(3)
+            return True, [], ''
+
+        cm._xk_req.side_effect = slow
+        with ThreadPoolExecutor(2) as pool:
+            first = pool.submit(cm.get_course_detail, 'C', '10')
+            try:
+                self.assertTrue(entered.wait(1))
+                pending = next(iter(cm._class_cache.values()))['pending']
+                wait = pending.result
+                with patch.object(pending, 'result', side_effect=lambda: (joined.set(), wait())[1]):
+                    second = pool.submit(cm.get_course_detail, 'C', '10')
+                    self.assertTrue(joined.wait(1))
+                    self.assertEqual(cm._xk_req.call_count, 1)
+                    self.assertEqual(cm._fetch_class_list('C', kklxdm='10'), {'classes': []})
+                    self.assertEqual(cm._xk_req.call_count, 2)
+                    cm._invalidate_class_cache('C')
+            finally:
+                release.set()
+            self.assertIn('error', first.result(1))
+            self.assertEqual(first.result(), second.result(1))
+        self.assertFalse(cm._class_cache)
+        self.assertFalse(cm._read_pins)
+
+    def test_failed_read_releases_pending(self):
+        cm = self.cm
+        cm._xk_req.side_effect = ValueError('offline')
+        with self.assertRaises(ValueError):
+            cm.get_course_detail('A', '10')
+        self.assertFalse(cm._class_cache)
+        cm._xk_req.side_effect = None
+        self.assertEqual(cm.get_course_detail('A', '10')['source'], 'live')

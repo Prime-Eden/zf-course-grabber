@@ -70,6 +70,26 @@ class BrowserSelection:
             future = self._start(self._dispatch(data, name, permit, queued))
         return future.result()
 
+    def retire_browse(self, browse_id):
+        """仅回收已结束的浏览作用域，不启动浏览器或等待在途操作。"""
+        with self._lock:
+            if self._loop and not self._closed:
+                self._start(self._retire_browse(browse_id))
+
+    async def _retire_browse(self, browse_id):
+        job = asyncio.current_task()
+        self._jobs.add(job)
+        try:
+            prefix = ('browse', browse_id)
+            async with self._available:
+                await self._available.wait_for(lambda: not any(k[:2] == prefix for k in self._busy))
+                pages = [self._pages.pop(k) for k in list(self._pages) if k[:2] == prefix]
+            for page in pages:
+                with suppress(Exception):
+                    await page.close()
+        finally:
+            self._jobs.discard(job)
+
     def close(self):
         with self._lock:
             if self._closed:
@@ -89,7 +109,7 @@ class BrowserSelection:
             key = tuple(data.get(k) for k in ('xkxnm', 'xkxqm', 'xklc', 'kklxdm', 'xkkz_id', 'kch_id'))
             if 'jxb_ids' not in data and getattr(permit, 'browse_only', False) is True:
                 # 浏览页按板块串行复用。监控查班和点击始终绑定独立的课程页。
-                key = ('browse', *key[:-1])
+                key = ('browse', getattr(permit, 'browse_id', None), *key[:-1])
             async with self._available:
                 await self._available.wait_for(lambda: key not in self._busy and len(self._busy) < self.limit)
                 self._busy.add(key)
@@ -195,7 +215,7 @@ class BrowserSelection:
                 if writing:
                     raise PageStop('missing_page')
                 if len(self._pages.keys() | self._busy) > self.limit:
-                    idle = next(k for k in self._pages if k not in self._busy)
+                    idle = min((k for k in self._pages if k not in self._busy), key=lambda k: k[0] != 'browse')
                     old = self._pages.pop(idle)
                     await old.close()
                 check()

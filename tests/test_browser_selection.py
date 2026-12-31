@@ -168,6 +168,41 @@ class BrowserSelectionTests(unittest.TestCase):
         button.click.assert_awaited_once()
         self.assertEqual(len(owners), 1)
 
+    def test_retire_only_old_browse_pages_after_active_read(self):
+        driver = browser_selection.BrowserSelection(self.jw, 3)
+        self.addCleanup(driver.close)
+        self.cm.browser = driver
+        entered, release, closed = Event(), Event(), Event()
+        pages = [MagicMock(url=browser_selection.BASE_URL + courses.XK_INDEX, close=AsyncMock())
+                 for _ in range(3)]
+        for page in pages:
+            page.is_closed.return_value = False
+        pages[1].close.side_effect = closed.set
+        driver._context = SimpleNamespace(new_page=AsyncMock(side_effect=pages))
+
+        async def read(page, *args):
+            if page is pages[1]:
+                entered.set()
+                await asyncio.to_thread(release.wait, 3)
+            return '[]', '', 0
+
+        driver._read = read
+        self.assertEqual(driver.request({'kch_id': 'C'}, '', lambda _: True)[0], '[]')
+        with ThreadPoolExecutor(1) as pool:
+            old = pool.submit(self.cm.get_course_detail, 'C', '10')
+            try:
+                self.assertTrue(entered.wait(1))
+                prime_monitor(self.cm, ('2026', '12'))
+                self.assertEqual(self.cm.get_course_detail('C', '10')['source'], 'live')
+                self.assertFalse(closed.is_set())
+            finally:
+                release.set()
+            self.assertIn('error', old.result(1))
+        self.assertTrue(closed.wait(1))
+        pages[0].close.assert_not_awaited()
+        pages[2].close.assert_not_awaited()
+        self.assertEqual(len(driver._pages), 2)
+
     def test_browse_reuses_block_page_and_discards_timeout_without_click(self):
         driver = browser_selection.BrowserSelection(self.jw, 2)
         self.addCleanup(driver.close)
