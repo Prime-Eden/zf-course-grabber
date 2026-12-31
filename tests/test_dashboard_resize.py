@@ -78,6 +78,75 @@ class DashboardResizeTests(unittest.TestCase):
             self.assertTrue(page.locator('#cls-0').is_visible())
             self.assertEqual(len(calls), 2)
 
+    def test_class_trail_is_read_only_across_pages_and_ignores_late_results(self):
+        with self.dashboard() as page:
+            page.evaluate("""() => {
+              searchPageSize=1;
+              acceptSelectionTerm({xnm:'2026',xqm:'12',generation:2,browse_id:'same'});
+              renderResults({generation:2,browse_id:'same',term:{xnm:'2026',xqm:'12'},
+                courses:[{course_id:'C',name:'甲课'},{course_id:'D',name:'乙课'}]});
+              window.requests=[];
+              window.fetch=url=>new Promise(resolve=>{
+                requests.push(url);
+                window.finishRead=data=>resolve({ok:true,json:async()=>data});
+              });
+            }""")
+            detail = dict(ok=True, browse_id='same', checked_at=1700000000, source='live',
+                          classes=[dict(jxb_id='J', teacher='合成甲', remaining=0),
+                                   dict(jxb_id='K', teacher='合成乙', remaining=3)])
+            button = page.locator('[data-view-index]')
+            button.click()
+            page.evaluate('goPage(2)')
+            page.evaluate('data=>finishRead(data)', detail)
+            self.assertNotIn('合成甲', page.locator('#searchRes').inner_text())
+            page.evaluate('goPage(1)')
+            button.click()
+            panel = page.locator('#cls-0')
+            self.assertEqual(panel.locator('.class-facts').count(), 2)
+            self.assertEqual(panel.locator('[data-single]').count(), 0)
+            panel.locator('[data-pin]').click()
+            page.evaluate('goPage(2)')
+            button.click()
+            page.evaluate('data=>finishRead(data)', detail)
+            panel.locator('[data-pin]').click()
+            page.locator('#trailOpen').click()
+            self.assertEqual(page.locator('#trailCards section').count(), 2)
+            self.assertEqual(page.evaluate('requests.length'), 2)
+            card = page.locator('#trailCards section').first
+            card.locator('[data-recheck]').click()
+            page.evaluate("finishRead({ok:false,error:'verification'})")
+            for text in ('官网', '教务查询', '2023', '当时余 0'):
+                self.assertIn(text, card.inner_text())
+            card.locator('[data-recheck]').click()
+            page.evaluate("acceptSelectionTerm({xnm:'2027',xqm:'3',generation:3,browse_id:'new'})")
+            page.evaluate('data=>finishRead(data)', detail)
+            self.assertTrue(page.locator('#trailOpen').is_hidden())
+            self.assertEqual(page.locator('#trailCards section').count(), 0)
+            self.assertEqual(page.evaluate('requests.length'), 4)
+
+    def test_class_trail_bounds_history_and_clears_on_owner_change(self):
+        with self.dashboard() as page:
+            page.evaluate("""async () => {
+              const term={xnm:'2026',xqm:'12',generation:2,browse_id:'same'};
+              window.fetch=async()=>({ok:true,json:async()=>({ok:true,browse_id:'same',classes:[]})});
+              displayedPlan={owner:'one'};
+              renderResults({term,generation:2,browse_id:'same',
+                courses:Array.from({length:14},(_,i)=>({name:'课程'+i,course_id:String(i)}))});
+              for(let i=0;i<14;i++){
+                goPage(i<10?1:2);
+                document.querySelectorAll('[data-view-index]')[i%10].click();
+                await new Promise(resolve=>setTimeout(resolve,0));
+                if(!i)document.querySelector('[data-pin]').click();
+              }
+              window.fetch=async()=>({json:async()=>({ok:true,owner:'two',term,tasks:[],monitoring:false})});
+            }""")
+            page.locator('#trailOpen').click()
+            self.assertEqual(page.locator('#trailList button').count(), 13)  # 12 门和比较入口
+            self.assertEqual(page.locator('#trailCards h3').inner_text(), '课程0')
+            page.evaluate('refreshTasks()')
+            self.assertTrue(page.locator('#trailOpen').is_hidden())
+            self.assertEqual(page.locator('#trailList button').count(), 0)
+
     def test_portal_login_uses_only_selected_endpoint(self):
         with self.dashboard() as page:
             page.route('**/api/health*', lambda route: route.fulfill(json=dict(logged_in=False)))

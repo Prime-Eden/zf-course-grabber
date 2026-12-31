@@ -613,6 +613,13 @@ input[type=checkbox],input[type=radio]{accent-color:var(--brand)}
 <div class="cat-tabs" id="catTabs"></div>
 
 
+<button id="trailOpen" hidden></button>
+<dialog id="trailDialog" aria-labelledby="trailTitle">
+  <div class="panel-h"><strong id="trailTitle">查班记录与比较</strong><button class="push" onclick="this.closest('dialog').close()">关闭</button></div>
+  <p>最近 12 门 · 固定最多 3 门并排比较。记录只供参考，选班请回课程库。</p>
+  <div id="trailList"></div>
+  <div id="trailCards"></div>
+</dialog>
 <div id="searchRes"></div>
 
 <!-- 班级详情已改为在课程条目下方内联展开（.cls-panel），不再使用底部固定面板 -->
@@ -793,6 +800,7 @@ function acceptSelectionTerm(term){
   const changed=browseId!==term.browse_id||!selectionTermKey.startsWith([term.xnm,term.xqm,''].join('|'));
   browseId=term.browse_id;
   selectionTermKey=key;searchSequence++;lastSearchData=null;
+  classTrail.clear();
   if(changed)pageCache.clear();
   if(!entryBlock&&changed)resetWeek();
 }
@@ -1269,7 +1277,7 @@ function navTo(page,load=true){
   clearClassPreview();
   activePage=page;document.querySelectorAll('.topnav .tab').forEach(t=>t.classList.toggle('act',t.dataset.page===page));document.querySelectorAll('[id^="page-"]').forEach(p=>p.classList.add('hidden'));const el=document.getElementById('page-'+page);if(el)el.classList.remove('hidden');if(page==='xk'&&load&&!lastSearchData)doSearch(searchPage);if(page==='kbcx')loadSchedule();if(page==='ks')loadExams();if(page==='cj')loadScores()}
 
-async function doLogout(){window.courseNavigation?.reset();try{await fetch('/api/logout',{method:'POST'})}catch(e){}location.reload()}
+async function doLogout(){classTrail.clear();window.courseNavigation?.reset();try{await fetch('/api/logout',{method:'POST'})}catch(e){}location.reload()}
 
 // 只读取本机任务快照，不调整教务请求间隔。
 document.addEventListener('visibilitychange',()=>{
@@ -1490,15 +1498,7 @@ c.innerHTML=notice+head+columns+courses.map((co,i)=>{const cid=co.course_id||co.
 /* 班级详情：在**当前课程下方**内联展开（2026-09-14 由底部固定面板改为内联）。
    再次点击同一课程收起。idx = 当前页课程序号，用作 DOM id
    （课程号可能含特殊字符，不能直接做 id）。 */
-const loadingClasses=new WeakMap();
-function queryClasses(course,url){
-  if(!loadingClasses.has(course)){
-    const pending=fetch(url).then(async response=>({ok:response.ok,data:await response.json()}))
-      .finally(()=>loadingClasses.delete(course));
-    loadingClasses.set(course,pending);
-  }
-  return loadingClasses.get(course);
-}
+{% include 'class_trail.js' %}
 
 async function toggleClasses(cid,idx,planning=false){
   const box=document.getElementById('cls-'+idx);if(!box)return;
@@ -1511,6 +1511,7 @@ async function toggleClasses(cid,idx,planning=false){
     previous.setAttribute('aria-expanded','false');
     const panel=document.getElementById(previous.getAttribute('aria-controls'));
     panel.style.display='none';
+    delete panel.trail;
     panel.replaceChildren();
   }
   if(closing){trigger.focus({preventScroll:true});return}
@@ -1530,20 +1531,7 @@ async function toggleClasses(cid,idx,planning=false){
   }
   const params=new URLSearchParams(search.browse_id?{browse_id:search.browse_id}:{generation});
   if(kk)params.set('kklxdm',kk);
-  const {ok,data:d}=await queryClasses(co,'/api/course/'+encodeURIComponent(cid)+'?'+params);
-  if(!current())return;
-  if(!ok||d.ok===false||d.error){
-    if(d.error==='verification'){
-      const message=d.message||'教务拒绝访问或要求验证';
-      throw Error(message.includes('官网')?message:message+'，请到教务官网核实');
-    }
-    throw Error(d.message||d.error||'查班失败');
-  }
-  const cls=d.classes;
-  if(search.browse_id?d.browse_id!==search.browse_id:d.generation!==generation)throw Error('选课轮次变化，请同步列表');
-  if(!Array.isArray(cls))throw Error('班级数据格式异常');
-  if(!cls.length){box.innerHTML='<div class="empty">该课程暂无班级数据</div>';return}
-  renderChoices(cls,d);
+  classTrail.show(co,search,'/api/course/'+encodeURIComponent(cid)+'?'+params,box,current,renderChoices);
 }catch(e){if(current())box.innerHTML='<div class="empty">查询异常：'+esc(e.message)+'</div>'}
 function renderChoices(cls,detail={}){
   rememberPlanningClasses(co,cls);
@@ -1756,6 +1744,12 @@ async function readTasks(save){
     lastSync=new Date();
     document.getElementById('syncCost').textContent='耗时 '+Math.round(performance.now()-startedAt)+' ms';
     const lastPlan=displayedPlan;
+    if(lastPlan && lastPlan.owner!==d.owner){
+      classTrail.clear();pageCache.clear();lastSearchData=null;searchSequence++;
+      document.getElementById('searchRes').replaceChildren();
+    }
+    if(browseId && Object.hasOwn(d.term,'browse_id') && d.term.browse_id!==browseId)
+      acceptSelectionTerm(d.term);
     const target=tasks.find(t=>t.prepared)||d.term;
     displayedPlan={owner:d.owner,xnm:target.xnm,xqm:target.xqm,task_ids:tasks.map(t=>t.task_id)};
     const scope=JSON.stringify([d.owner,target.xnm,target.xqm,d.term.browse_id,d.term.suggested_phase]);

@@ -327,6 +327,17 @@ body:has(#loginSec:not(.hidden)){background:radial-gradient(ellipse at 50% 0,var
 .class-group,.class-seats{color:var(--text-2);font-size:12px}
 .class-seats{font-variant-numeric:tabular-nums;align-items:center}
 .cls-panel button{margin-block:2px}
+#trailOpen{align-self:flex-start;background:var(--brand-soft);color:var(--brand);margin:2px 0 6px;padding:4px 10px;font-size:13px}
+#trailDialog{width:min(1050px,94vw);padding:14px;max-height:88dvh}
+#trailDialog p,#trailDialog small,.cls-panel small{color:var(--text-2);font-size:12px;line-height:1.6}
+#trailList,.trail-tools{display:flex;flex-wrap:wrap;gap:6px;margin:8px 0}
+#trailList button,.trail-tools button{font-size:13px;padding:5px 10px;overflow-wrap:anywhere}
+#trailList [aria-pressed=true],.trail-tools [aria-pressed=true]{background:var(--brand-soft);color:var(--brand);border-color:var(--brand)}
+#trailCards{display:grid;grid-auto-flow:column;grid-auto-columns:minmax(245px,1fr);overflow:auto;gap:10px}
+#trailCards section{padding:12px;background:var(--raised);border:1px solid var(--border);border-radius:12px;overflow-wrap:anywhere}
+#trailCards h3{font-size:15px;margin:0}
+#trailCards .class-facts,.cls-panel>.class-facts{border-top:1px solid var(--border);margin-top:8px;padding-top:8px}
+#trailDialog .trail-error,.trail-error{color:var(--err);font-size:13px}
 .cls-panel strong{display:inline-block}
 #searchRes .empty{line-height:1.6}
 #catalogPanel .btn-pri{padding-inline:12px}
